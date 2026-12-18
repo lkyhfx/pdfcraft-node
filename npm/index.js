@@ -5,8 +5,10 @@ const os = require('node:os')
 const { fork } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const INPUT = 512 * 1024 * 1024
+const PIPELINE_INPUT = 1024 * 1024 * 1024
 const OUTPUT = 256 * 1024 * 1024
 const FILE_OUTPUT = 512 * 1024 * 1024
+const PIPELINE_OUTPUT = 1024 * 1024 * 1024
 const FILE_OUTPUTS = 1000
 let running = 0
 let retained = 0
@@ -17,13 +19,14 @@ function integer(value, fallback, max, name) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) throw error('INVALID_ARGUMENT', `${name} must be 1..${max}`)
   return value
 }
-function options(o = {}, maxOutput = OUTPUT) {
+function options(o = {}, maxOutput = OUTPUT, maxInput = INPUT) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw error('INVALID_ARGUMENT', 'options must be an object')
   if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw error('INVALID_ARGUMENT', 'signal must be an AbortSignal')
   if (o.signal?.aborted) throw error('CANCELLED', 'operation cancelled')
-  return { ...o, maxInputBytes: integer(o.maxInputBytes, INPUT, INPUT, 'maxInputBytes'), maxOutputBytes: integer(o.maxOutputBytes, OUTPUT, maxOutput, 'maxOutputBytes'), timeoutMs: integer(o.timeoutMs, 120000, 300000, 'timeoutMs') }
+  return { ...o, maxInputBytes: integer(o.maxInputBytes, maxInput, maxInput, 'maxInputBytes'), maxOutputBytes: integer(o.maxOutputBytes, OUTPUT, maxOutput, 'maxOutputBytes'), timeoutMs: integer(o.timeoutMs, 120000, 300000, 'timeoutMs') }
 }
 function fileOptions(o) { return options(o, FILE_OUTPUT) }
+function pipelineOptions(o) { return options(o, PIPELINE_OUTPUT, PIPELINE_INPUT) }
 function filename(p) {
   if (typeof p !== 'string' || !p || p.includes('\0')) throw error('INVALID_ARGUMENT', 'invalid file path')
   return path.resolve(p)
@@ -178,7 +181,7 @@ exports.getPdfInfo = async (input, opts) => {
   return run('info', [snapshot(input, o.maxInputBytes)], [], {}, o)
 }
 exports.getPdfInfoFile = async (input, opts) => {
-  const o = options(opts)
+  const o = options(opts, OUTPUT, PIPELINE_INPUT)
   return run('info', [filename(input)], [], {}, o)
 }
 exports.mergePdfs = async (inputs, opts) => {
@@ -228,7 +231,7 @@ exports.splitPdfFile = async (input, outputDirectory, selected, opts) => {
   return run('split', [filename(input)], destinations, { ranges: list, maxSingleOutputBytes, strictMetadata: true }, o)
 }
 exports.extractPdfRangesFile = async (input, outputDirectory, selected, opts) => {
-  const o = fileOptions(opts)
+  const o = pipelineOptions(opts)
   const maxBatchBytes = integer(o.maxBatchBytes, o.maxOutputBytes, o.maxOutputBytes, 'maxBatchBytes')
   const maxRangePages = integer(o.maxRangePages, 128, 128, 'maxRangePages')
   const maxOutputs = integer(o.maxOutputs, 128, FILE_OUTPUTS, 'maxOutputs')
