@@ -128,6 +128,24 @@ fn prepare_page_dict(mut dict: Dict, entry: &PageEntry, map: &HashMap<u32, u32>)
     rewrite_refs(&Object::Dict(dict), map)
 }
 
+fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
+    let (mut out, mut i) = (Vec::with_capacity(raw.len()), 0);
+    while i < raw.len() {
+        if raw[i] == b'#'
+            && i + 2 < raw.len()
+            && let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
 fn scan_content_names(data: &[u8], out: &mut HashSet<Vec<u8>>) {
     let mut i = 0;
     while i < data.len() {
@@ -144,7 +162,7 @@ fn scan_content_names(data: &[u8], out: &mut HashSet<Vec<u8>>) {
                 end += 1;
             }
             if end > start {
-                out.insert(data[start..end].to_vec());
+                out.insert(decode_pdf_name(&data[start..end]));
             }
             i = end;
         } else {
@@ -206,25 +224,31 @@ fn prune_inherited_resources(
     };
     let mut pruned = Dict::new();
     for (k, v) in res_dict.iter() {
-        let is_named_subdict = matches!(
-            k.as_slice(),
-            b"XObject"
-                | b"Font"
-                | b"ExtGState"
-                | b"ColorSpace"
-                | b"Pattern"
-                | b"Shading"
-                | b"Properties"
-        );
-        if is_named_subdict && let Object::Dict(sub) = pdf.resolve(v)? {
-            let mut filtered = Dict::new();
-            for (rk, rv) in sub.iter() {
-                if used.contains(rk) {
-                    filtered.set(rk.clone(), rv.clone());
+        // Only prune unused non-Form XObjects; preserve Font/ColorSpace/ExtGState/etc. in full.
+        if k.as_slice() == b"XObject"
+            && let Object::Dict(sub) = pdf.resolve(v)?
+        {
+            let mut has_form = false;
+            for (_, rv) in sub.iter() {
+                if let Object::Dict(d) = pdf.resolve(rv)?
+                    && d.name(b"Subtype") == Some(b"Form")
+                {
+                    has_form = true;
+                    break;
                 }
             }
-            if !filtered.is_empty() {
-                pruned.set(k.clone(), Object::Dict(filtered));
+            if has_form {
+                pruned.set(k.clone(), v.clone());
+            } else {
+                let mut filtered = Dict::new();
+                for (rk, rv) in sub.iter() {
+                    if used.contains(rk) {
+                        filtered.set(rk.clone(), rv.clone());
+                    }
+                }
+                if !filtered.is_empty() {
+                    pruned.set(k.clone(), Object::Dict(filtered));
+                }
             }
         } else {
             pruned.set(k.clone(), v.clone());

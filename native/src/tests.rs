@@ -404,11 +404,14 @@ fn stream_pdf_prunes_unused_inherited_shared_resources() {
     let mut xobjs = Dict::new();
     xobjs.set(b"Im1".to_vec(), Object::Ref(small_im));
     xobjs.set(b"Im2".to_vec(), Object::Ref(huge_im));
+    let mut colors = Dict::new();
+    colors.set(b"DefaultRGB".to_vec(), Object::name("DeviceRGB"));
     let mut shared_res = Dict::new();
     shared_res.set(b"XObject".to_vec(), Object::Dict(xobjs));
+    shared_res.set(b"ColorSpace".to_vec(), Object::Dict(colors));
     let c1 = sdoc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
         Dict::new(),
-        b"/Im1 Do".to_vec(),
+        b"/Im#31 Do".to_vec(),
     )));
     let mut sp1 = Dict::new();
     sp1.set(b"Type".to_vec(), Object::name("Page"));
@@ -453,6 +456,11 @@ fn stream_pdf_prunes_unused_inherited_shared_resources() {
     .unwrap();
     crate::stream_extract::run_batches(&req, &mut shpdf).unwrap();
     assert!(std::fs::metadata(&out_pruned).unwrap().len() < 10_000);
+    let out_bytes = std::fs::read(&out_pruned).unwrap();
+    let out_text = String::from_utf8_lossy(&out_bytes);
+    assert!(out_text.contains("/DefaultRGB"));
+    assert!(out_text.contains("/Im1"));
+    assert!(!out_text.contains("/Im2"));
 
     std::fs::remove_dir_all(dir).unwrap();
 }
