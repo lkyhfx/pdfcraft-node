@@ -83,7 +83,11 @@ page's point dimensions, rotation and orientation. `mergePdfs`, `mergePdfFiles`,
 `{ path, start, end, pageCount, bytes }` metadata; ZIP naming remains the caller's responsibility.
 Page editing refuses tagged documents
 and article threads because upstream import does not preserve their full structure.
-Compression preserves tags. Page extraction carries supported source information,
+Compression preserves tags. File-output page extraction (`extractPdfPagesFile`, `splitPdfFile`,
+`extractPdfRangesFile`) refuses documents with `EmbeddedFiles`, and `mergePdfFiles` /
+`replacePdfPagesFile` refuse later sources carrying bookmarks or `EmbeddedFiles` with
+`ERR_PDFCRAFT_UNSUPPORTED` rather than silently discarding them (existing Buffer APIs retain
+their prior behavior). Page extraction carries supported source information,
 print standard and bookmarks targeting copied pages; attachments and arbitrary
 catalog extensions are not automatically copied. Forms, annotation references and
 layers use upstream import semantics; links to omitted pages are removed.

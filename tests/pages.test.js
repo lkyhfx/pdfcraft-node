@@ -135,3 +135,38 @@ test('compatibility guards: encrypted, signed, corrupted, needs-repair, tagged a
   // XFA form rejected.
   await assert.rejects(api.selectPdfPages(pdf({ rich: true, tagged: false, xfa: true }), [1]), code('UNSUPPORTED'))
 })
+
+test('file page ops refuse silent metadata loss on rich PDFs with zero published outputs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-rich-guard-'))
+  try {
+    const plain = path.join(dir, 'plain.pdf')
+    const rich = path.join(dir, 'rich.pdf')
+    const out = path.join(dir, 'out.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(plain, pdf())
+    await fs.writeFile(rich, pdf({ rich: true, tagged: false }))
+
+    // First-source rich PDF is preserved by remove/merge/replace when later sources have no conflicting metadata.
+    await api.removePdfPagesFile(rich, out, [2])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 2)
+    await api.mergePdfFiles([rich, plain], out)
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 6)
+    await api.replacePdfPagesFile(rich, plain, out, [1])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 5)
+
+    // Extraction-based file ops refuse EmbeddedFiles instead of silently discarding them.
+    const untouched = path.join(dir, 'untouched.pdf')
+    await assert.rejects(api.extractPdfPagesFile(rich, untouched, [1]), code('UNSUPPORTED'))
+    await assert.rejects(api.splitPdfFile(rich, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.extractPdfRangesFile(rich, outDir, [{ start: 1, end: 3 }]), code('UNSUPPORTED'))
+
+    // Later-source rich PDF in merge/replace is refused instead of silently dropping incoming bookmarks/attachments.
+    await assert.rejects(api.mergePdfFiles([plain, rich], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, rich, untouched, [1]), code('UNSUPPORTED'))
+
+    // Confirm zero published outputs on rejection.
+    await assert.rejects(fs.access(untouched))
+    assert.deepEqual(await fs.readdir(outDir), [])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})

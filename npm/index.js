@@ -185,7 +185,7 @@ exports.mergePdfs = async (inputs, opts) => {
 }
 exports.mergePdfFiles = async (inputs, output, opts) => {
   const o = fileOptions(opts)
-  return run('merge', sources(inputs, o, true), [filename(output)], {}, o)
+  return run('merge', sources(inputs, o, true), [filename(output)], { strictMetadata: true }, o)
 }
 exports.selectPdfPages = async (input, selected, opts) => {
   const o = options(opts), list = pages(selected)
@@ -206,15 +206,15 @@ exports.splitPdf = async (input, selected, opts) => {
 }
 exports.extractPdfPagesFile = async (input, output, selected, opts) => {
   const o = fileOptions(opts), list = pages(selected)
-  return run('select', [filename(input)], [filename(output)], { pages: list }, o)
+  return run('select', [filename(input)], [filename(output)], { pages: list, strictMetadata: true }, o)
 }
 exports.removePdfPagesFile = async (input, output, selected, opts) => {
   const o = fileOptions(opts), list = pages(selected)
-  return run('remove', [filename(input)], [filename(output)], { pages: list }, o)
+  return run('remove', [filename(input)], [filename(output)], { pages: list, strictMetadata: true }, o)
 }
 exports.replacePdfPagesFile = async (input, replacement, output, selected, opts) => {
   const o = fileOptions(opts), list = pages(selected)
-  return run('replace', sources([input, replacement], o, true), [filename(output)], { pages: list }, o)
+  return run('replace', sources([input, replacement], o, true), [filename(output)], { pages: list, strictMetadata: true }, o)
 }
 exports.splitPdfFile = async (input, outputDirectory, selected, opts) => {
   const o = fileOptions(opts)
@@ -223,7 +223,7 @@ exports.splitPdfFile = async (input, outputDirectory, selected, opts) => {
   const list = ranges(selected, maxOutputs)
   const dir = filename(outputDirectory), prefix = `pdfcraft-${randomUUID()}`
   const destinations = list.map((_, i) => path.join(dir, `${prefix}-${i + 1}.pdf`))
-  return run('split', [filename(input)], destinations, { ranges: list, maxSingleOutputBytes }, o)
+  return run('split', [filename(input)], destinations, { ranges: list, maxSingleOutputBytes, strictMetadata: true }, o)
 }
 exports.extractPdfRangesFile = async (input, outputDirectory, selected, opts) => {
   const o = fileOptions(opts)
@@ -233,7 +233,7 @@ exports.extractPdfRangesFile = async (input, outputDirectory, selected, opts) =>
   const list = ranges(selected, maxOutputs)
   const dir = filename(outputDirectory), prefix = `pdfcraft-${randomUUID()}`
   const destinations = Array.from({ length: maxOutputs }, (_,i) => path.join(dir, `${prefix}-${i + 1}.pdf`))
-  return run('batches', [filename(input)], destinations, { ranges: list, maxBatchBytes, maxRangePages }, o)
+  return run('batches', [filename(input)], destinations, { ranges: list, maxBatchBytes, maxRangePages, strictMetadata: true }, o)
 }
 function renderOptions(opts) {
   const o = options(opts)

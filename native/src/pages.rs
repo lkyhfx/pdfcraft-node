@@ -98,7 +98,29 @@ fn batch(
     manifest.push(json!({ "index": i, "start": start, "end": end, "pageCount": end - start + 1, "bytes": bytes.len() }));
     Ok(())
 }
+fn has_attachments(doc: &Document) -> bool {
+    !org::attachment_keys(doc).is_empty()
+}
+fn check_extract_metadata(r: &Request, doc: &Document) -> Result<()> {
+    if r.strict_metadata && has_attachments(doc) {
+        return Err(err(
+            "UNSUPPORTED",
+            "file page extraction cannot preserve document-level attachments",
+        ));
+    }
+    Ok(())
+}
+fn check_incoming_metadata(r: &Request, src: &Document) -> Result<()> {
+    if r.strict_metadata && (has_attachments(src) || !org::bookmarks(src).is_empty()) {
+        return Err(err(
+            "UNSUPPORTED",
+            "file merge/replace cannot preserve incoming bookmarks or attachments",
+        ));
+    }
+    Ok(())
+}
 fn split_ranges(r: &Request, doc: &Document, n: usize) -> Result<String> {
+    check_extract_metadata(r, doc)?;
     if r.ranges.is_empty() || r.ranges.len() > MAX_FILE_OUTPUTS {
         return Err(err("PAGE_RANGE", "provide 1..1000 ranges"));
     }
@@ -151,6 +173,7 @@ fn merge_pages(r: &Request, doc: &mut Document, n: usize) -> Result<usize> {
     for input in r.inputs.iter().skip(1) {
         let src = load(input, r.max_input_bytes)?;
         editable(&src)?;
+        check_incoming_metadata(r, &src)?;
         doc.set_version(crate::document::version(doc)?.max(crate::document::version(&src)?));
         let m = count(&src)?;
         if total + m > MAX_PAGES {
@@ -206,6 +229,7 @@ pub(crate) fn run(r: &Request) -> Result<String> {
     let expected = match r.op.as_str() {
         "merge" => merge_pages(r, &mut doc, n)?,
         "select" => {
+            check_extract_metadata(r, &doc)?;
             let selected = indices(&r.pages, n)?;
             let bytes = extracted(&doc, &selected, r.max_output_bytes)?;
             output(r, 0, &bytes)?;
@@ -228,6 +252,7 @@ pub(crate) fn run(r: &Request) -> Result<String> {
                 .ok_or_else(|| err("PAGE_RANGE", "no selected pages"))?;
             let src = load(&r.inputs[1], r.max_input_bytes)?;
             editable(&src)?;
+            check_incoming_metadata(r, &src)?;
             doc.set_version(crate::document::version(&doc)?.max(crate::document::version(&src)?));
             let m = count(&src)?;
             let removed = selected
