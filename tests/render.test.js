@@ -142,6 +142,28 @@ test('unembedded CJK and nonstandard fonts fail with stable RENDER code', async 
       ['<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [] >>'],
     ),
     syntheticPdf([{ fontDict: '<< /F1 << /Subtype /TrueType /BaseFont /CustomUnembedded >> >>' }]),
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>' }],
+      [
+        '<< /Type /Font /Subtype /TrueType /BaseFont /FakeEmbedded /FontDescriptor 6 0 R >>',
+        '<< /Type /FontDescriptor /FontName /FakeEmbedded /FontFile2 999 0 R >>',
+      ],
+    ),
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>' }],
+      [
+        '<< /Type /Font /Subtype /TrueType /BaseFont /EmptyStreamFont /FontDescriptor 6 0 R >>',
+        '<< /Type /FontDescriptor /FontName /EmptyStreamFont /FontFile2 7 0 R >>',
+        '<< /Length 0 >>\nstream\n\nendstream',
+      ],
+    ),
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>' }],
+      [
+        '<< /Type /Font /Subtype /TrueType /BaseFont /NullFontFile /FontDescriptor 6 0 R >>',
+        '<< /Type /FontDescriptor /FontName /NullFontFile /FontFile2 null >>',
+      ],
+    ),
   ]
   for (const doc of cases) {
     await assert.rejects(api.renderPdfPage(doc, 1, { dpi: 72 }), code('RENDER'))
@@ -175,11 +197,20 @@ test('OCR 150 DPI ordered rendering and cancellation leave no partial files', as
   } finally { await fs.rm(dir, { recursive: true, force: true }) }
 })
 
-test('DOCX SVG 4096 side, 16M pixel cap, alpha and xlink security', async () => {
+test('DOCX SVG 4096 side, 16M pixel cap, opt-in proportional fit, alpha and xlink security', async () => {
   const limits = { maxWidth: 4096, maxHeight: 4096, maxPixels: 16_000_000 }
   const ok = '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="10" height="10" fill="blue" fill-opacity="0.5"/></svg>'
   png(await api.renderSvgToPng(ok, limits), 4000, 4000)
   await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096"/>', limits), code('RENDER'))
   await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="4097" height="10"/>', limits), code('RENDER'))
+  const fittedSquare = png(
+    await api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096"><rect width="4096" height="4096" fill="red" fill-opacity="0.5"/></svg>', { ...limits, fit: true }),
+    4000,
+    4000,
+  )
+  assert.ok(raw(fittedSquare)[4] >= 127 && raw(fittedSquare)[4] <= 128, 'fitted SVG preserves straight alpha')
+  png(await api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="4000"/>', { ...limits, fit: true }), 4096, 2048)
+  png(await api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>', { ...limits, fit: true }), 20, 10)
+  await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>', { fit: 'yes' }), code('INVALID_ARGUMENT'))
   await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="file:///etc/passwd"/></svg>', limits), code('UNSUPPORTED'))
 })

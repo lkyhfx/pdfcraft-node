@@ -45,6 +45,7 @@ pub(crate) struct Request {
     pub max_batch_bytes: Option<usize>,
     pub max_range_pages: Option<u32>,
     pub transparent: Option<bool>,
+    pub fit: Option<bool>,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

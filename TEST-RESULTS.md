@@ -127,30 +127,32 @@ publication. Both upstream-sync success and dirty-worktree refusal were exercise
 ## OCR render and DOCX SVG compatibility (#4)
 
 - **Font-check gap fixed**: `native/src/render.rs` (`check_fonts`) previously skipped
-  `Type0` fonts and only inspected dictionaries with `/Type /Font`, allowing unembedded
-  CIDFonts without `/Type /Font` (or `Type0` fonts with missing/empty `/DescendantFonts`)
-  to silently render missing-glyph PNGs. It now validates `Type0` `/DescendantFonts`
-  embedding and simple/CID font subtypes even when `/Type /Font` is omitted, returning
-  stable `ERR_PDFCRAFT_RENDER`.
+  `Type0` fonts, only inspected dictionaries with `/Type /Font`, and only checked
+  `/FontFile*` key presence. It now validates `Type0` `/DescendantFonts`, checks
+  simple/CID font subtypes even when `/Type /Font` is omitted, and resolves `/FontFile*`
+  to verify a non-empty decodable stream (rejecting dangling refs, `null`, and empty
+  streams with `ERR_PDFCRAFT_RENDER`).
 - **Synthetic corpus**: Verified embedded Chinese (`tests/fixtures/chinese.pdf` at 72 and
-  150 DPI), unembedded CJK/nonstandard fonts (all refused with `ERR_PDFCRAFT_RENDER`),
-  Standard-14 fonts (`Helvetica`, `Times-Roman`, `Courier`, `Symbol`), `CropBox`,
-  rotations (`0`/`90`/`180`/`270`), `UserUnit`, combined `CropBox`+rotation+`UserUnit`,
-  and opaque vs transparent PDF rendering.
+  150 DPI), unembedded/broken CJK and nonstandard fonts (all refused with
+  `ERR_PDFCRAFT_RENDER`), Standard-14 fonts (`Helvetica`, `Times-Roman`, `Courier`,
+  `Symbol`), `CropBox`, rotations (`0`/`90`/`180`/`270`), `UserUnit`, combined
+  `CropBox`+rotation+`UserUnit`, and opaque vs transparent PDF rendering.
 - **Backend OCR 150 DPI & 100-page repeated-parse measurement**: Sequential
   `renderPdfPageFile` on a synthetic 100-page A4 PDF (35,024 bytes) at 150 DPI
   (`1240x1755` px per page, 6,375,187 total PNG bytes) completed in **12,423 ms**
   (**124.2 ms/page**) across isolated workers. Within budget; no bounded batch render API
   was added. Pre-aborted and live-aborted `AbortSignal` calls reject with
   `ERR_PDFCRAFT_CANCELLED` and leave no output or `.pdfcraft-*.tmp` files.
-- **DOCX SVG compatibility**: Verified `maxWidth: 4096`, `maxHeight: 4096`,
-  `maxPixels: 16_000_000` (`4000x4000` passes with straight alpha; `4096x4096` and
-  `4097x10` fail with `ERR_PDFCRAFT_RENDER`) and hostile XML / `xlink:href` / external
-  resource refusal (`ERR_PDFCRAFT_UNSUPPORTED`).
-- **Unavailable external checks & MuPDF removal assessment**: `tesseract` and `mutool`
-  are not installed in this environment, so external OCR text extraction and MuPDF
-  side-by-side renders were not run here. Remaining difference vs MuPDF: unembedded
-  nonstandard/CJK fonts fail explicitly (`ERR_PDFCRAFT_RENDER`) instead of substituting
-  a fallback font. This does not block DOCX SVG or embedded-font/Standard-14 OCR, but
-  blocks removing MuPDF for PDF OCR only if production PDFs rely on unembedded CJK/custom
-  fonts without an approved bundled fallback font.
+- **DOCX SVG compatibility**: Preserved default hard-rejection behavior and added opt-in
+  `fit: true` proportional downscaling in `renderSvgToPng` for over-limit SVGs matching
+  DOCX parser behavior (`4096x4096` fits to `4000x4000` with straight alpha; `8000x4000`
+  fits to `4096x2048`; `20x10` is not upscaled; default `fit: false` still rejects
+  `4096x4096` and `4097x10` with `ERR_PDFCRAFT_RENDER`). Hostile XML / `xlink:href` /
+  external resources remain refused (`ERR_PDFCRAFT_UNSUPPORTED`).
+- **Unavailable external checks (blocker for full parity claim)**: Neither MuPDF
+  (`mutool`, `mupdf`, Python `fitz`/`pymupdf`) nor an OCR engine (`tesseract`,
+  `pytesseract`, `rapidocr_onnxruntime`, `paddleocr`, `easyocr`) is installed in this
+  environment. External MuPDF differential renders and OCR-engine text extraction were
+  therefore NOT executed and parity is NOT claimed. Remaining functional difference vs
+  MuPDF: unembedded nonstandard/CJK fonts fail explicitly (`ERR_PDFCRAFT_RENDER`)
+  instead of substituting a fallback font.

@@ -21,11 +21,19 @@ fn dimensions(r: &Request, w: f64, h: f64) -> Result<(u32, u32)> {
     {
         return Err(err("INVALID_ARGUMENT", "invalid raster limits"));
     }
-    let w = w.ceil();
-    let h = h.ceil();
-    if !w.is_finite()
-        || !h.is_finite()
-        || w < 1.
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+        return Err(err("RENDER", "raster dimensions exceed configured limits"));
+    }
+    let (w, h) = if r.fit == Some(true) {
+        let scale = 1.0_f64
+            .min(max_width as f64 / w)
+            .min(max_height as f64 / h)
+            .min((max_pixels as f64 / (w * h)).sqrt());
+        ((w * scale).floor().max(1.), (h * scale).floor().max(1.))
+    } else {
+        (w.ceil(), h.ceil())
+    };
+    if w < 1.
         || h < 1.
         || w > max_width as f64
         || h > max_height as f64
@@ -67,7 +75,15 @@ fn is_embedded_font(doc: &pdfcraft_cos::Document, d: &pdfcraft_cos::Dict) -> boo
         .is_some_and(|fd| {
             [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
                 .iter()
-                .any(|k| fd.contains(k))
+                .any(|k| {
+                    fd.get(k).is_some_and(|v| {
+                        matches!(
+                            doc.resolve(v).as_ref(),
+                            pdfcraft_cos::Object::Stream(s)
+                                if s.decoded().is_ok_and(|b| !b.is_empty())
+                        )
+                    })
+                })
         })
 }
 fn check_font_dict(doc: &pdfcraft_cos::Document, d: &pdfcraft_cos::Dict) -> Result<()> {
