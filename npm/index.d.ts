@@ -42,25 +42,39 @@ export interface SvgRenderOptions extends OperationOptions {
   maxHeight?: number;
   maxPixels?: number;
 }
-export interface BatchExtractOptions extends OperationOptions {
+export interface FileOperationOptions extends OperationOptions {
+  /** Default 256 MiB; hard cap 512 MiB (aggregate for multi-file outputs). */
+  maxOutputBytes?: number;
+}
+export interface SplitFileOptions extends FileOperationOptions {
+  /** Single-file output cap; defaults to maxOutputBytes, must not exceed maxOutputBytes. */
+  maxSingleOutputBytes?: number;
+  /** Default and maximum 1000. */
+  maxOutputs?: number;
+}
+export interface BatchExtractOptions extends FileOperationOptions {
   maxBatchBytes?: number;
   /** Default and maximum 128. */
   maxRangePages?: number;
-  /** Default and maximum 128. */
+  /** Default 128, maximum 1000. */
   maxOutputs?: number;
 }
-export interface ExtractedPdfFile { path: string; start: number; end: number; bytes: number }
+export interface ExtractedPdfFile { path: string; start: number; end: number; pageCount: number; bytes: number }
 export function getPdfInfo(input: Buffer | Uint8Array, options?: OperationOptions): Promise<PdfInfo>;
 export function getPdfInfoFile(path: string, options?: OperationOptions): Promise<PdfInfo>;
 export function mergePdfs(inputs: (Buffer | Uint8Array)[], options?: OperationOptions): Promise<Buffer>;
-export function mergePdfFiles(paths: string[], outputPath: string, options?: OperationOptions): Promise<void>;
+export function mergePdfFiles(paths: string[], outputPath: string, options?: FileOperationOptions): Promise<void>;
 /** Preserves supplied order and duplicates. */
 export function selectPdfPages(input: Buffer | Uint8Array, pages: number[], options?: OperationOptions): Promise<Buffer>;
 export function removePdfPages(input: Buffer | Uint8Array, pages: number[], options?: OperationOptions): Promise<Buffer>;
 /** Deletes selected originals; inserts every replacement page at the earliest selected position. */
 export function replacePdfPages(input: Buffer | Uint8Array, replacement: Buffer | Uint8Array, pages: number[], options?: OperationOptions): Promise<Buffer>;
 export function splitPdf(input: Buffer | Uint8Array, ranges: PageRange[], options?: OperationOptions): Promise<Buffer[]>;
-export function extractPdfPagesFile(inputPath: string, outputPath: string, pages: number[], options?: OperationOptions): Promise<void>;
+export function extractPdfPagesFile(inputPath: string, outputPath: string, pages: number[], options?: FileOperationOptions): Promise<void>;
+export function removePdfPagesFile(inputPath: string, outputPath: string, pages: number[], options?: FileOperationOptions): Promise<void>;
+export function replacePdfPagesFile(inputPath: string, replacementPath: string, outputPath: string, pages: number[], options?: FileOperationOptions): Promise<void>;
+/** One source parse; writes each caller range to a bounded file in caller order. */
+export function splitPdfFile(inputPath: string, outputDirectory: string, ranges: PageRange[], options?: SplitFileOptions): Promise<ExtractedPdfFile[]>;
 /** One source parse; writes each range sequentially. Oversized batches bisect recursively. */
 export function extractPdfRangesFile(inputPath: string, outputDirectory: string, ranges: PageRange[], options?: BatchExtractOptions): Promise<ExtractedPdfFile[]>;
 export function renderPdfPage(input: Buffer | Uint8Array, page: number, options?: RenderOptions): Promise<Buffer>;

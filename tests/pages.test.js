@@ -69,3 +69,174 @@ test('page crop geometry applies rotation and UserUnit, forms survive duplicatio
   const form=pdf({rich:true,tagged:false})
   assert.deepEqual(await widths(await api.selectPdfPages(form,[1,1,3])),[200,200,400])
 })
+
+test('file remove, replace, split contracts, 500 MiB / 1000-output bounds, and cleanup', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-file-ops-'))
+  try {
+    const input = path.join(dir, 'input.pdf')
+    const replacement = path.join(dir, 'replacement.pdf')
+    const output = path.join(dir, 'output.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(input, pdf())
+    await fs.writeFile(replacement, pdf())
+
+    // Buffer APIs keep 256 MiB / 128-range caps unchanged.
+    await assert.rejects(api.selectPdfPages(pdf(), [1], { maxOutputBytes: 256 * 1024 * 1024 + 1 }), code('INVALID_ARGUMENT'))
+    const ranges129 = Array.from({ length: 129 }, () => ({ start: 1, end: 1 }))
+    await assert.rejects(api.splitPdf(pdf(), ranges129), code('PAGE_RANGE'))
+
+    // File APIs accept 500 MiB (up to 512 MiB) and reject > 512 MiB.
+    await api.extractPdfPagesFile(input, output, [3, 1, 3], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [400, 200, 400])
+    await assert.rejects(api.extractPdfPagesFile(input, output, [1], { maxOutputBytes: 512 * 1024 * 1024 + 1 }), code('INVALID_ARGUMENT'))
+
+    // File remove: normal and remove-all refusal.
+    await api.removePdfPagesFile(input, output, [2, 2], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [200, 400])
+    await assert.rejects(api.removePdfPagesFile(input, output, [1, 2, 3]), code('PAGE_RANGE'))
+
+    // File replace: discontinuous [3, 1] inserts all replacement pages at earliest position (1).
+    await api.replacePdfPagesFile(input, replacement, output, [3, 1], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [200, 300, 400, 300])
+
+    // File split: exact ranges, last-page cut point (no empty shard), metadata verification.
+    const shards = await api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.equal(shards.length, 2)
+    assert.deepEqual(shards.map(s => [s.start, s.end, s.pageCount]), [[1, 2, 2], [3, 3, 1]])
+    assert.deepEqual(await widths(await fs.readFile(shards[0].path)), [200, 300])
+    assert.deepEqual(await widths(await fs.readFile(shards[1].path)), [400])
+    for (const s of shards) assert.equal((await fs.stat(s.path)).size, s.bytes)
+
+    // 1000-output ceiling supported; 1001 rejected; limit failures leave no temp/partial files.
+    const singleBytes = shards[1].bytes
+    const before = (await fs.readdir(outDir)).sort()
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxSingleOutputBytes: singleBytes - 1 }), code('OUTPUT_TOO_LARGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxOutputBytes: singleBytes + 10 }), code('OUTPUT_TOO_LARGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 1 }, { start: 2, end: 2 }], { maxOutputs: 1 }), code('PAGE_RANGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, Array.from({ length: 1001 }, () => ({ start: 1, end: 1 }))), code('PAGE_RANGE'))
+    assert.deepEqual((await fs.readdir(outDir)).sort(), before)
+
+    const thousandDir = path.join(dir, 'thousand')
+    await fs.mkdir(thousandDir)
+    const thousand = await api.splitPdfFile(input, thousandDir, Array.from({ length: 1000 }, (_, i) => ({ start: (i % 3) + 1, end: (i % 3) + 1 })), { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.equal(thousand.length, 1000)
+    assert.equal(thousand[999].pageCount, 1)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('compatibility guards: encrypted, signed, corrupted, needs-repair, tagged and XFA', async () => {
+  await assert.rejects(api.selectPdfPages(pdf({ encrypted: true }), [1]), code('PASSWORD_REQUIRED'))
+  await assert.rejects(api.selectPdfPages(pdf({ signed: true }), [1]), code('UNSUPPORTED'))
+  await assert.rejects(api.selectPdfPages(Buffer.from('%PDF-1.7\ngarbage'), [1]), code('INVALID_PDF'))
+  // Corrupt xref offset so parser requires repair.
+  const repaired = Buffer.from(pdf().toString('latin1').replace('startxref\n', 'startxref\n99999999\n%'), 'latin1')
+  await assert.rejects(api.selectPdfPages(repaired, [1]), code('INVALID_PDF'))
+  // XFA form rejected.
+  await assert.rejects(api.selectPdfPages(pdf({ rich: true, tagged: false, xfa: true }), [1]), code('UNSUPPORTED'))
+})
+
+test('file page ops refuse silent metadata loss on rich PDFs with zero published outputs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-rich-guard-'))
+  try {
+    const plain = path.join(dir, 'plain.pdf')
+    const rich = path.join(dir, 'rich.pdf')
+    const out = path.join(dir, 'out.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(plain, pdf())
+    await fs.writeFile(rich, pdf({ rich: true, tagged: false }))
+
+    // First-source rich PDF is preserved by remove/merge/replace when later sources have no conflicting metadata.
+    await api.removePdfPagesFile(rich, out, [2])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 2)
+    await api.mergePdfFiles([rich, plain], out)
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 6)
+    await api.replacePdfPagesFile(rich, plain, out, [1])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 5)
+
+    // Extraction-based file ops refuse EmbeddedFiles instead of silently discarding them.
+    const untouched = path.join(dir, 'untouched.pdf')
+    await assert.rejects(api.extractPdfPagesFile(rich, untouched, [1]), code('UNSUPPORTED'))
+    await assert.rejects(api.splitPdfFile(rich, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.extractPdfRangesFile(rich, outDir, [{ start: 1, end: 3 }]), code('UNSUPPORTED'))
+
+    // Later-source rich PDF in merge/replace is refused instead of silently dropping incoming bookmarks/attachments.
+    await assert.rejects(api.mergePdfFiles([plain, rich], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, rich, untouched, [1]), code('UNSUPPORTED'))
+
+    // Confirm zero published outputs on rejection.
+    await assert.rejects(fs.access(untouched))
+    assert.deepEqual(await fs.readdir(outDir), [])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('PDF 2.0 Associated Files (/AF) and bookmark-only fixtures are guarded independently', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-af-bm-'))
+  try {
+    const plain = path.join(dir, 'plain.pdf')
+    const afBuf = pdf({ version: '2.0', associatedFile: true })
+    const af = path.join(dir, 'af.pdf')
+    const bm = path.join(dir, 'bm.pdf')
+    const out = path.join(dir, 'out.pdf')
+    const untouched = path.join(dir, 'untouched.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(plain, pdf())
+    await fs.writeFile(af, afBuf)
+    await fs.writeFile(bm, pdf({ bookmarks: true }))
+
+    // Buffer contract preserved for Associated Files.
+    assert.deepEqual(await widths(await api.selectPdfPages(afBuf, [1])), [200])
+
+    // Associated Files (/AF, no EmbeddedFiles name tree): preserved as first source, refused on extract and later-source import.
+    await api.removePdfPagesFile(af, out, [2])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 2)
+    await api.mergePdfFiles([af, plain], out)
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 6)
+    await assert.rejects(api.extractPdfPagesFile(af, untouched, [1]), code('UNSUPPORTED'))
+    await assert.rejects(api.splitPdfFile(af, outDir, [{ start: 1, end: 2 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.extractPdfRangesFile(af, outDir, [{ start: 1, end: 3 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.mergePdfFiles([plain, af], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, af, untouched, [1]), code('UNSUPPORTED'))
+
+    // Bookmark-only (no attachments): extract/split allowed (bookmarks preserved), later-source merge/replace refused.
+    await api.extractPdfPagesFile(bm, out, [1])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 1)
+    await assert.rejects(api.mergePdfFiles([plain, bm], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, bm, untouched, [1]), code('UNSUPPORTED'))
+
+    await assert.rejects(fs.access(untouched))
+    assert.deepEqual(await fs.readdir(outDir), [])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('aborting immediately after first multi-file rename rolls back all outputs and staging files', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-abort-pub-'))
+  const origRename = fs.rename
+  try {
+    const input = path.join(dir, 'input.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(input, pdf())
+
+    for (const runOp of [
+      signal => api.splitPdfFile(input, outDir, [{ start: 1, end: 1 }, { start: 2, end: 3 }], { signal }),
+      signal => api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], { maxRangePages: 2, signal }),
+    ]) {
+      const ac = new AbortController()
+      let renames = 0
+      fs.rename = async (...args) => {
+        const res = await origRename(...args)
+        if (++renames === 1) ac.abort()
+        return res
+      }
+      await assert.rejects(runOp(ac.signal), code('CANCELLED'))
+      assert.equal(renames, 1)
+      assert.deepEqual(await fs.readdir(outDir), [])
+    }
+  } finally {
+    fs.rename = origRename
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

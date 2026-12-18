@@ -34,8 +34,9 @@ uses one libuv native task, a 1.5 GiB data allocation limit and a 1.5 GiB RSS wa
 The watchdog is sampled and is not an exact RSS hard cap. Allocation aborts are isolated.
 Do not load the private native execute entry point in a shared application process.
 
-Defaults/hard ceilings: input 512 MiB, output 256 MiB, 10000 pages, timeout 120 seconds
-(maximum 300 seconds). Limits can be lowered by options. File operations read in native
+Defaults/hard ceilings: input 512 MiB, Buffer output 256 MiB (128 split ranges), File page output
+default 256 MiB / hard cap 512 MiB (single or aggregate, up to 1000 split/batch outputs), 10000 pages,
+timeout 120 seconds (maximum 300 seconds). Limits can be lowered by options. File operations read in native
 threads, use same-directory staging and atomic replacement after successful worker
 exit. Failed/cancelled operations preserve existing outputs. Buffer APIs snapshot their
 input immediately and spool it to temporary files; file APIs avoid this extra copy.
@@ -75,10 +76,18 @@ bookmarks, attachments and document-level metadata are not merged by page import
 
 `getPdfInfo` / `getPdfInfoFile` return page count, effective version and each visible
 page's point dimensions, rotation and orientation. `mergePdfs`, `mergePdfFiles`,
-`selectPdfPages`, `removePdfPages`, `replacePdfPages`, `splitPdf`, and
-`extractPdfPagesFile` provide page operations. Page editing refuses tagged documents
+`selectPdfPages`, `removePdfPages`, `removePdfPagesFile`, `replacePdfPages`,
+`replacePdfPagesFile`, `splitPdf`, `splitPdfFile`, and `extractPdfPagesFile` provide page operations.
+`splitPdfFile` writes each caller range to a bounded file in caller order (up to 1000 outputs,
+512 MiB single/aggregate via `maxSingleOutputBytes` and `maxOutputBytes`) and returns
+`{ path, start, end, pageCount, bytes }` metadata; ZIP naming remains the caller's responsibility.
+Page editing refuses tagged documents
 and article threads because upstream import does not preserve their full structure.
-Compression preserves tags. Page extraction carries supported source information,
+Compression preserves tags. File-output page extraction (`extractPdfPagesFile`, `splitPdfFile`,
+`extractPdfRangesFile`) refuses documents with `EmbeddedFiles` or PDF 2.0 Catalog `/AF`
+Associated Files, and `mergePdfFiles` / `replacePdfPagesFile` refuse later sources carrying
+bookmarks, `EmbeddedFiles`, or Catalog `/AF` with `ERR_PDFCRAFT_UNSUPPORTED` rather than
+silently discarding them (existing Buffer APIs retain their prior behavior). Page extraction carries supported source information,
 print standard and bookmarks targeting copied pages; attachments and arbitrary
 catalog extensions are not automatically copied. Forms, annotation references and
 layers use upstream import semantics; links to omitted pages are removed.
