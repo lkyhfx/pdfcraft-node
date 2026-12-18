@@ -1,0 +1,6 @@
+# Working in PDFCraft Node
+
+- Keep the project dependency graph acyclic: public Node API → request validation and bounded scheduler → isolated worker → native N-API entry point → Rust operation modules → shared adapters and pinned upstream engines. Dependencies only point downstream. Keep shared request/error definitions independent of the operations that use them; never call the JS API from the worker.
+- Use CodeGraph before navigating unfamiliar code: run `codegraph status`, initialize with `codegraph init --local-only` if absent, then verify the result on real symbols (e.g. `schedule` and `Job::compute`). Keep the index local and out of Git.
+- Before marking a PR Ready, run `npm run check` on the final candidate. It checks formatting, first-party tracked and new Rust files (500 physical lines max, including tests), Clippy on all first-party Rust targets (80 function lines and cognitive complexity 15, errors), Rust tests, the native build and Node integration tests. Report any unavailable checks instead of claiming a pass. No grandfathered exemptions or lint overrides.
+- Initialize the pinned upstream submodule for development, but do not edit upstream/vendor code to make first-party checks pass.

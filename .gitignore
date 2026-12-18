@@ -10,3 +10,6 @@
 /npm/THIRD-PARTY-LICENSES.md
 /scripts/__pycache__/
 /tests/*.tsbuildinfo
+
+# Local code navigation index
+.codegraph/

@@ -1,1 +1,14 @@
-{"name":"pdfcraft-node-workspace","private":true,"scripts":{"build":"bash scripts/build-native.sh","test":"node --test --test-isolation=none tests/*.test.js","pack":"bash scripts/package-native.sh"}}
+{
+  "name": "pdfcraft-node-workspace",
+  "private": true,
+  "scripts": {
+    "build": "bash scripts/build-native.sh",
+    "test": "node --test --test-isolation=none tests/*.test.js",
+    "pack": "bash scripts/package-native.sh",
+    "rust:fmt": "cargo fmt --manifest-path native/Cargo.toml --check",
+    "rust:lines": "node scripts/check-rust-file-lines.mjs",
+    "rust:clippy": "cargo clippy --manifest-path native/Cargo.toml --locked --workspace --all-targets --no-deps -- -D warnings -D clippy::too_many_lines -D clippy::cognitive_complexity",
+    "test:rust": "bash scripts/test-native.sh",
+    "check": "npm run rust:fmt && npm run rust:lines && npm run rust:clippy && npm run test:rust && npm run build && npm test"
+  }
+}

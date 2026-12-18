@@ -97,7 +97,72 @@ fn batch(
     manifest.push(json!({ "index": i, "start": start, "end": end, "bytes": bytes.len() }));
     Ok(())
 }
-pub(crate) fn run(r: &Request) -> Result<String> {
+fn split_ranges(r: &Request, doc: &Document, n: usize) -> Result<String> {
+    if r.ranges.is_empty() || r.ranges.len() > 128 {
+        return Err(err("PAGE_RANGE", "provide 1..128 ranges"));
+    }
+    let mut manifest = Vec::new();
+    let mut total = 0;
+    if r.op == "batches" {
+        let cap = r.max_range_pages.unwrap_or(128);
+        if cap == 0
+            || cap > 128
+            || r.max_batch_bytes
+                .is_some_and(|b| b == 0 || b > r.max_output_bytes)
+        {
+            return Err(err("INVALID_ARGUMENT", "invalid batch limits"));
+        }
+        for rr in &r.ranges {
+            range(rr, n)?;
+            let mut start = rr.start;
+            while start <= rr.end {
+                let end = (start + cap - 1).min(rr.end);
+                batch(r, doc, start, end, &mut manifest, &mut total)?;
+                start = end + 1;
+            }
+        }
+    } else {
+        if r.outputs.len() != r.ranges.len() {
+            return Err(err("INVALID_ARGUMENT", "one output per range required"));
+        }
+        for (i, rr) in r.ranges.iter().enumerate() {
+            let bytes = extracted(
+                doc,
+                &range(rr, n)?,
+                r.max_output_bytes.saturating_sub(total),
+            )?;
+            output(r, i, &bytes)?;
+            total += bytes.len();
+            manifest.push(
+                json!({ "index": i, "start": rr.start, "end": rr.end, "bytes": bytes.len() }),
+            );
+        }
+    }
+    Ok(Value::Array(manifest).to_string())
+}
+fn merge_pages(r: &Request, doc: &mut Document, n: usize) -> Result<usize> {
+    let mut total = n;
+    for input in r.inputs.iter().skip(1) {
+        let src = load(input, r.max_input_bytes)?;
+        editable(&src)?;
+        doc.set_version(crate::document::version(doc)?.max(crate::document::version(&src)?));
+        let m = count(&src)?;
+        if total + m > MAX_PAGES {
+            return Err(err("PAGE_RANGE", "merged page count exceeds limit"));
+        }
+        org::import_pages_with(
+            doc,
+            &src,
+            &(0..m).collect::<Vec<_>>(),
+            total,
+            org::FieldConflicts::Rename,
+        )
+        .map_err(invalid)?;
+        total += m;
+    }
+    Ok(total)
+}
+fn validate_inputs(r: &Request) -> Result<()> {
     if r.inputs.is_empty()
         || (r.op != "merge" && r.op != "replace" && r.inputs.len() != 1)
         || (r.op == "replace" && r.inputs.len() != 2)
@@ -116,6 +181,10 @@ pub(crate) fn run(r: &Request) -> Result<String> {
             return Err(err("INPUT_TOO_LARGE", "aggregate input exceeds limit"));
         }
     }
+    Ok(())
+}
+pub(crate) fn run(r: &Request) -> Result<String> {
+    validate_inputs(r)?;
     let mut doc = load(&r.inputs[0], r.max_input_bytes)?;
     let n = count(&doc)?;
     if r.op == "info" {
@@ -126,76 +195,10 @@ pub(crate) fn run(r: &Request) -> Result<String> {
     }
     editable(&doc)?;
     if r.op == "split" || r.op == "batches" {
-        if r.ranges.is_empty() || r.ranges.len() > 128 {
-            return Err(err("PAGE_RANGE", "provide 1..128 ranges"));
-        }
-        let mut manifest = Vec::new();
-        let mut total = 0;
-        if r.op == "batches" {
-            let cap = r.max_range_pages.unwrap_or(128);
-            if cap == 0
-                || cap > 128
-                || r.max_batch_bytes
-                    .is_some_and(|b| b == 0 || b > r.max_output_bytes)
-            {
-                return Err(err("INVALID_ARGUMENT", "invalid batch limits"));
-            }
-            for rr in &r.ranges {
-                range(rr, n)?;
-                let mut start = rr.start;
-                while start <= rr.end {
-                    let end = (start + cap - 1).min(rr.end);
-                    batch(r, &doc, start, end, &mut manifest, &mut total)?;
-                    start = end + 1;
-                }
-            }
-        } else {
-            if r.outputs.len() != r.ranges.len() {
-                return Err(err("INVALID_ARGUMENT", "one output per range required"));
-            }
-            for (i, rr) in r.ranges.iter().enumerate() {
-                let bytes = extracted(
-                    &doc,
-                    &range(rr, n)?,
-                    r.max_output_bytes.saturating_sub(total),
-                )?;
-                output(r, i, &bytes)?;
-                total += bytes.len();
-                manifest.push(
-                    json!({ "index": i, "start": rr.start, "end": rr.end, "bytes": bytes.len() }),
-                );
-            }
-        }
-        return Ok(Value::Array(manifest).to_string());
+        return split_ranges(r, &doc, n);
     }
-    let expected;
-    match r.op.as_str() {
-        "merge" => {
-            expected = {
-                let mut total = n;
-                for input in r.inputs.iter().skip(1) {
-                    let src = load(input, r.max_input_bytes)?;
-                    editable(&src)?;
-                    doc.set_version(
-                        crate::document::version(&doc)?.max(crate::document::version(&src)?),
-                    );
-                    let m = count(&src)?;
-                    if total + m > MAX_PAGES {
-                        return Err(err("PAGE_RANGE", "merged page count exceeds limit"));
-                    }
-                    org::import_pages_with(
-                        &mut doc,
-                        &src,
-                        &(0..m).collect::<Vec<_>>(),
-                        total,
-                        org::FieldConflicts::Rename,
-                    )
-                    .map_err(invalid)?;
-                    total += m;
-                }
-                total
-            };
-        }
+    let expected = match r.op.as_str() {
+        "merge" => merge_pages(r, &mut doc, n)?,
         "select" => {
             let selected = indices(&r.pages, n)?;
             let bytes = extracted(&doc, &selected, r.max_output_bytes)?;
@@ -208,8 +211,8 @@ pub(crate) fn run(r: &Request) -> Result<String> {
             if keep.is_empty() {
                 return Err(err("PAGE_RANGE", "cannot remove all pages"));
             }
-            expected = keep.len();
             org::delete_pages(&mut doc, &selected).map_err(invalid)?;
+            keep.len()
         }
         "replace" => {
             let selected = indices(&r.pages, n)?;
@@ -225,7 +228,7 @@ pub(crate) fn run(r: &Request) -> Result<String> {
                 .iter()
                 .collect::<std::collections::HashSet<_>>()
                 .len();
-            expected = n - removed + m;
+            let expected = n - removed + m;
             if expected > MAX_PAGES {
                 return Err(err("PAGE_RANGE", "replacement page count exceeds limit"));
             }
@@ -243,9 +246,10 @@ pub(crate) fn run(r: &Request) -> Result<String> {
                 .map(|p| if *p >= at { p + m } else { *p })
                 .collect();
             org::delete_pages(&mut doc, &shifted).map_err(invalid)?;
+            expected
         }
         _ => return Err(err("UNSUPPORTED", "unknown page operation")),
-    }
+    };
     let bytes = save(&doc, true, r.max_output_bytes, expected)?;
     output(r, 0, &bytes)?;
     Ok("null".into())
