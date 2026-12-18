@@ -484,6 +484,7 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
       ['base-unchanged-small', '<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>', false],
       ['unregistered-off-large', '<< /OCGs [] /D << /BaseState /ON /OFF [5 0 R] >> >>', true],
       ['conflict-on-off-small', '<< /OCGs [5 0 R] /D << /BaseState /ON /ON [5 0 R] /OFF [5 0 R] >> >>', false],
+      ['stale-gen-off-large', '<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 1 R] >> >>', true],
     ]) {
       const badPdf = path.join(dir, `ocg-bad-${label}.pdf`)
       await makeOcg(badPdf, ocProp, '<< /Type /OCG /Name (Optional Draft Layer) >>', large)

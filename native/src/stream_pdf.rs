@@ -377,7 +377,7 @@ impl StreamPdf {
     }
 }
 
-fn validate_ocg_catalog_list(pdf: &mut StreamPdf, obj: &Object) -> Result<HashSet<u32>> {
+fn validate_ocg_catalog_list(pdf: &mut StreamPdf, obj: &Object) -> Result<HashSet<(u32, u16)>> {
     let Object::Array(items) = pdf.resolve(obj)? else {
         return Err(err("UNSUPPORTED", "unsupported OCProperties /OCGs"));
     };
@@ -386,10 +386,13 @@ fn validate_ocg_catalog_list(pdf: &mut StreamPdf, obj: &Object) -> Result<HashSe
         let Some(r) = item.as_ref() else {
             return Err(err("UNSUPPORTED", "OCG entry must be an indirect ref"));
         };
-        if !reg.insert(r.num) {
+        if !reg.insert((r.num, r.generation)) {
             return Err(err("UNSUPPORTED", "duplicate OCG ref in /OCGs"));
         }
-        let d = pdf.read_dict(r.num)?;
+        let StoredObj::Value(Object::Dict(d)) = pdf.read_stored_gen(r.num, Some(r.generation))?
+        else {
+            return Err(err("UNSUPPORTED", "OCG ref does not resolve to dictionary"));
+        };
         let ok = d.iter().all(|(k, v)| match k.as_slice() {
             b"Type" => v.as_name() == Some(b"OCG"),
             b"Name" => matches!(v, Object::String(_)),
@@ -405,8 +408,8 @@ fn validate_ocg_catalog_list(pdf: &mut StreamPdf, obj: &Object) -> Result<HashSe
 fn validate_oc_state_list(
     pdf: &mut StreamPdf,
     obj: &Object,
-    reg: &HashSet<u32>,
-) -> Result<HashSet<u32>> {
+    reg: &HashSet<(u32, u16)>,
+) -> Result<HashSet<(u32, u16)>> {
     let Object::Array(items) = pdf.resolve(obj)? else {
         return Err(err("UNSUPPORTED", "unsupported OCProperties state list"));
     };
@@ -418,14 +421,15 @@ fn validate_oc_state_list(
                 "OCG state entry must be an indirect ref",
             ));
         };
-        if !reg.contains(&r.num) || !seen.insert(r.num) {
+        let key = (r.num, r.generation);
+        if !reg.contains(&key) || !seen.insert(key) {
             return Err(err("UNSUPPORTED", "unregistered or duplicate OCG ref"));
         }
     }
     Ok(seen)
 }
 
-fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object, reg: &HashSet<u32>) -> Result<()> {
+fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object, reg: &HashSet<(u32, u16)>) -> Result<()> {
     let Object::Dict(d) = pdf.resolve(obj)? else {
         return Err(err("UNSUPPORTED", "OCProperties /D must be a dictionary"));
     };

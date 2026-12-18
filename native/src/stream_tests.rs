@@ -444,6 +444,16 @@ fn stream_pdf_rejects_invalid_oc_properties() {
             "<< /OCGs [5 0 R] /D << /BaseState /ON /Name /NotAString >> >>",
             "<< /Type /OCG /Name (Draft) >>",
         ),
+        (
+            "stale-gen-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 1 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "stale-gen-catalog",
+            "<< /OCGs [5 1 R] /D << /BaseState /ON /OFF [5 1 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
     ] {
         let bp = dir.join(format!("ocg-bad-{name}.pdf"));
         std::fs::write(&bp, build_ocg_fixture(oc_prop, ocg_dict)).unwrap();
