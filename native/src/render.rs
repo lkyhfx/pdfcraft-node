@@ -165,7 +165,7 @@ fn pdf(r: &Request) -> Result<Vec<u8>> {
     dimensions(r, rendered.width as f64, rendered.height as f64)?;
     let mut bytes = rendered.rgba.to_vec();
     // PDFCraft returns premultiplied RGBA; PNG stores straight alpha.
-    for px in bytes.chunks_exact_mut(4) {
+    for px in bytes.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a > 0 && a < 255 {
             for c in &mut px[..3] {
@@ -175,18 +175,8 @@ fn pdf(r: &Request) -> Result<Vec<u8>> {
     }
     png(&bytes, rendered.width, rendered.height, r.max_output_bytes)
 }
-fn svg(r: &Request) -> Result<Vec<u8>> {
-    let max = r.max_input_bytes.min(8 * 1024 * 1024);
-    let f = File::open(&r.inputs[0]).map_err(io)?;
-    if !f.metadata().map_err(io)?.is_file() {
-        return Err(err("IO", "input must be a regular file"));
-    }
-    let mut bytes = Vec::new();
-    f.take(max as u64 + 1).read_to_end(&mut bytes).map_err(io)?;
-    if bytes.len() > max {
-        return Err(err("INPUT_TOO_LARGE", "SVG input exceeds limit"));
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|e| err("RENDER", e))?;
+fn validate_svg(bytes: &[u8]) -> Result<()> {
+    let text = std::str::from_utf8(bytes).map_err(|e| err("RENDER", e))?;
     let xml = roxmltree::Document::parse(text).map_err(|e| err("UNSUPPORTED", e))?;
     if text.contains("<!DOCTYPE") || text.contains("<!ENTITY") {
         return Err(err("UNSUPPORTED", "SVG declarations are forbidden"));
@@ -244,6 +234,20 @@ fn svg(r: &Request) -> Result<Vec<u8>> {
             }
         }
     }
+    Ok(())
+}
+fn svg(r: &Request) -> Result<Vec<u8>> {
+    let max = r.max_input_bytes.min(8 * 1024 * 1024);
+    let f = File::open(&r.inputs[0]).map_err(io)?;
+    if !f.metadata().map_err(io)?.is_file() {
+        return Err(err("IO", "input must be a regular file"));
+    }
+    let mut bytes = Vec::new();
+    f.take(max as u64 + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() > max {
+        return Err(err("INPUT_TOO_LARGE", "SVG input exceeds limit"));
+    }
+    validate_svg(&bytes)?;
     let mut options = resvg::usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     options.fontdb_mut().load_system_fonts();
