@@ -135,4 +135,6 @@ pub fn execute(request: String) -> Result<AsyncTask<Job>> {
 }
 
 #[cfg(test)]
+mod stream_tests;
+#[cfg(test)]
 mod tests;

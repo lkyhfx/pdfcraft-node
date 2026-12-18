@@ -1,7 +1,7 @@
 use crate::{
     MAX_FILE_OUTPUTS, PageRange, Request, err, invalid, io,
     stream_pdf::{PageEntry, StoredObj, StreamPdf, check_obj_guards},
-    stream_xref::read_at,
+    stream_xref::{read_at, scan_content_names},
 };
 use napi::Result;
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream, serialize};
@@ -128,49 +128,6 @@ fn prepare_page_dict(mut dict: Dict, entry: &PageEntry, map: &HashMap<u32, u32>)
     rewrite_refs(&Object::Dict(dict), map)
 }
 
-fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
-    let (mut out, mut i) = (Vec::with_capacity(raw.len()), 0);
-    while i < raw.len() {
-        if raw[i] == b'#'
-            && i + 2 < raw.len()
-            && let Ok(byte) =
-                u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or(""), 16)
-        {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(raw[i]);
-        i += 1;
-    }
-    out
-}
-
-fn scan_content_names(data: &[u8], out: &mut HashSet<Vec<u8>>) {
-    let mut i = 0;
-    while i < data.len() {
-        if data[i] == b'/' {
-            let start = i + 1;
-            let mut end = start;
-            while end < data.len()
-                && !data[end].is_ascii_whitespace()
-                && !matches!(
-                    data[end],
-                    b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
-                )
-            {
-                end += 1;
-            }
-            if end > start {
-                out.insert(decode_pdf_name(&data[start..end]));
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-}
-
 fn collect_page_used_names(pdf: &mut StreamPdf, page_num: u32) -> Result<Option<HashSet<Vec<u8>>>> {
     const MAX_SCAN: u64 = 8 * 1024 * 1024;
     let dict = pdf.read_dict(page_num)?;
@@ -210,6 +167,35 @@ fn collect_page_used_names(pdf: &mut StreamPdf, page_num: u32) -> Result<Option<
     Ok(Some(names))
 }
 
+fn has_nested_xobject_user(pdf: &mut StreamPdf, res_dict: &Dict) -> Result<bool> {
+    if res_dict.contains(b"Pattern") {
+        return Ok(true);
+    }
+    if let Some(fonts_obj) = res_dict.get(b"Font")
+        && let Object::Dict(fonts) = pdf.resolve(fonts_obj)?
+    {
+        for (_, fv) in fonts.iter() {
+            if let Object::Dict(fd) = pdf.resolve(fv)?
+                && fd.name(b"Subtype") == Some(b"Type3")
+            {
+                return Ok(true);
+            }
+        }
+    }
+    if let Some(xobjs_obj) = res_dict.get(b"XObject")
+        && let Object::Dict(xobjs) = pdf.resolve(xobjs_obj)?
+    {
+        for (_, xv) in xobjs.iter() {
+            if let Object::Dict(xd) = pdf.resolve(xv)?
+                && xd.name(b"Subtype") == Some(b"Form")
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn prune_inherited_resources(
     pdf: &mut StreamPdf,
     page_num: u32,
@@ -219,36 +205,26 @@ fn prune_inherited_resources(
     let Object::Dict(res_dict) = resolved else {
         return Ok(res_obj.clone());
     };
+    if has_nested_xobject_user(pdf, &res_dict)? {
+        return Ok(res_obj.clone());
+    }
     let Some(used) = collect_page_used_names(pdf, page_num)? else {
         return Ok(res_obj.clone());
     };
     let mut pruned = Dict::new();
     for (k, v) in res_dict.iter() {
-        // Only prune unused non-Form XObjects; preserve Font/ColorSpace/ExtGState/etc. in full.
+        // Only prune unused non-Form XObjects when no Type3 font / Pattern / Form can reference them.
         if k.as_slice() == b"XObject"
             && let Object::Dict(sub) = pdf.resolve(v)?
         {
-            let mut has_form = false;
-            for (_, rv) in sub.iter() {
-                if let Object::Dict(d) = pdf.resolve(rv)?
-                    && d.name(b"Subtype") == Some(b"Form")
-                {
-                    has_form = true;
-                    break;
+            let mut filtered = Dict::new();
+            for (rk, rv) in sub.iter() {
+                if used.contains(rk) {
+                    filtered.set(rk.clone(), rv.clone());
                 }
             }
-            if has_form {
-                pruned.set(k.clone(), v.clone());
-            } else {
-                let mut filtered = Dict::new();
-                for (rk, rv) in sub.iter() {
-                    if used.contains(rk) {
-                        filtered.set(rk.clone(), rv.clone());
-                    }
-                }
-                if !filtered.is_empty() {
-                    pruned.set(k.clone(), Object::Dict(filtered));
-                }
+            if !filtered.is_empty() {
+                pruned.set(k.clone(), Object::Dict(filtered));
             }
         } else {
             pruned.set(k.clone(), v.clone());

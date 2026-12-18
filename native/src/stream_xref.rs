@@ -322,3 +322,46 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict) -> Result<()> {
     }
     Ok(())
 }
+
+pub(crate) fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
+    let (mut out, mut i) = (Vec::with_capacity(raw.len()), 0);
+    while i < raw.len() {
+        if raw[i] == b'#'
+            && i + 2 < raw.len()
+            && let Ok(byte) =
+                u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn scan_content_names(data: &[u8], out: &mut std::collections::HashSet<Vec<u8>>) {
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'/' {
+            let start = i + 1;
+            let mut end = start;
+            while end < data.len()
+                && !data[end].is_ascii_whitespace()
+                && !matches!(
+                    data[end],
+                    b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
+                )
+            {
+                end += 1;
+            }
+            if end > start {
+                out.insert(decode_pdf_name(&data[start..end]));
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+}
