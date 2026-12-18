@@ -235,10 +235,12 @@ exports.extractPdfRangesFile = async (input, outputDirectory, selected, opts) =>
   const maxBatchBytes = integer(o.maxBatchBytes, o.maxOutputBytes, o.maxOutputBytes, 'maxBatchBytes')
   const maxRangePages = integer(o.maxRangePages, 128, 128, 'maxRangePages')
   const maxOutputs = integer(o.maxOutputs, 128, FILE_OUTPUTS, 'maxOutputs')
+  if (o.pageContentOnly !== undefined && typeof o.pageContentOnly !== 'boolean') throw error('INVALID_ARGUMENT', 'pageContentOnly must be boolean')
+  const pageContentOnly = o.pageContentOnly ?? false
   const list = ranges(selected, maxOutputs)
   const dir = filename(outputDirectory), prefix = `pdfcraft-${randomUUID()}`
   const destinations = Array.from({ length: maxOutputs }, (_,i) => path.join(dir, `${prefix}-${i + 1}.pdf`))
-  return run('batches', [filename(input)], destinations, { ranges: list, maxBatchBytes, maxRangePages, strictMetadata: true }, o)
+  return run('batches', [filename(input)], destinations, { ranges: list, maxBatchBytes, maxRangePages, strictMetadata: true, pageContentOnly }, o)
 }
 function renderOptions(opts) {
   const o = options(opts)

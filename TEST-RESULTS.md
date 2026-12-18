@@ -156,3 +156,54 @@ publication. Both upstream-sync success and dirty-worktree refusal were exercise
   therefore NOT executed and parity is NOT claimed. Remaining functional difference vs
   MuPDF: unembedded nonstandard/CJK fonts fail explicitly (`ERR_PDFCRAFT_RENDER`)
   instead of substituting a fallback font.
+
+## Release acceptance and large-file ingestion parity (#2)
+
+- **Large-file `/Metadata` & `/Outlines` compatibility fix**: Added minimal explicit
+  opt-in `pageContentOnly?: boolean` (default `false`) to `extractPdfRangesFile`
+  (`npm/index.js`, `npm/index.d.ts`, `native/src/lib.rs`, `native/src/stream_extract.rs`,
+  `native/src/stream_pdf.rs`, `native/src/stream_xref.rs`). Default behavior remains
+  strict (`ERR_PDFCRAFT_UNSUPPORTED` on document-level `/Metadata` and `/Outlines`).
+  When `pageContentOnly: true`, streaming range extraction permits omitting only proven
+  non-visual `/Metadata` and `/Outlines`, while keeping fail-closed rejection for
+  `/AcroForm`, `/OCProperties`, `/OutputIntents`, `/OpenAction`, `/AA`, `/Perms`,
+  `/StructTreeRoot`, `/Threads`, `/AF`, `/Names`, `/Dests`, and `/Collection`.
+- **MuPDF WASM vs PDFCraft Node parity receipt (`tests/results/pr2-mupdf-parity.json`)**:
+  - **540,017,903-byte synthetic PDF** (Catalog XMP `/Metadata`, Type3 font, inherited
+    `/Im1` XObject): `getPdfInfoFile` count=1; default `extractPdfRangesFile` rejected
+    with `ERR_PDFCRAFT_UNSUPPORTED`, 0 outputs, `foreign.txt` preserved; opt-in
+    `pageContentOnly: true` extracted a 1,031-byte 1-page PDF in **49 ms** whose MuPDF
+    WASM render matched the source exactly (`100x100`, `3600/3600` dark pixels).
+  - **Embedded Chinese 150 DPI OCR render**: `tests/fixtures/chinese.pdf` rendered to
+    `1241x1754` PNG natively, matching MuPDF WASM (`1241x1754`).
+  - **Page operations**: `selectPdfPages` (`3/3`), `removePdfPages` (`2/2`), and
+    `mergePdfs` (`5/5`) matched MuPDF WASM page counts.
+  - **Cancellation & preservation**: pre-aborted `AbortSignal` rejected with
+    `ERR_PDFCRAFT_CANCELLED`, leaving `foreign.txt` and the 540 MB source intact.
+  - **DOCX SVG note**: Pinned MuPDF WASM does not directly open synthetic SVG, so SVG
+    rasterization (`fit: true` / `false`) is verified natively without claiming MuPDF
+    WASM equivalence.
+- **Execution matrix & CI handoff**:
+  - **Local x64 (executed)**: `rust:fmt`, `rust:lines`, `rust:clippy`, `test:rust`,
+    x64 native build, and all **26/26** Node integration tests passed on Node 24.22.3
+    (glibc-matched NixOS runtime).
+  - **Local ARM64 (not executed locally)**: 0 native ARM64, 0 ARM64 QEMU, 0 ARM64
+    cross-compile locally (`aarch64-linux-gnu-gcc`, `qemu-aarch64`, and `cargo-about`
+    are not installed in this local NixOS shell).
+  - **Dual-arch native CI (`.github/workflows/release-candidate.yml`, pending)**: Staged
+    all three npm packages (`@lkyhfx/pdfcraft-node`, `@lkyhfx/pdfcraft-node-linux-x64-gnu`,
+    `@lkyhfx/pdfcraft-node-linux-arm64-gnu`) and exact `optionalDependencies` at `0.2.0`.
+    The workflow builds both Linux GNU x64 (`ubuntu-24.04`) and native Linux GNU arm64
+    (`ubuntu-24.04-arm`) in pinned `rust:1.99.0-bookworm` (glibc `<= 2.36`), bundles
+    licenses via `cargo-about 0.9.0`, packs all 3 `0.2.0` tarballs with `SHA256SUMS` and
+    `SOURCE_SHA`, and runs `scripts/test-package.sh` offline (`--network none`) in pinned
+    `node:24.22.3-bookworm-slim` (no `cargo`, `gs`, `mutool`, or `git`) on both native
+    x64 and native arm64. `scripts/test-package.sh` runs all runtime integration suites
+    (`tests/compression.test.js`, `tests/pages.test.js`, `tests/render.test.js`) and
+    excludes dev-only `tests/rust-file-lines.test.js` (source governance test requiring
+    `git`, which remains enforced in full `npm run check`). Native CI status is
+    **pending** until the GitHub Actions jobs actually pass on the PR head.
+- **Rollback / fallback**: No npm publication or AI Platform deployment is performed by
+  this PR. Existing AI Platform consumers retain pinned MuPDF WASM and registry
+  `@lkyhfx/pdfcraft-node@0.1.0` until Dot verifies the CI artifacts, publishes the
+  candidate, and migrates AI Platform separately.

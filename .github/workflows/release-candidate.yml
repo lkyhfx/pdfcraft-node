@@ -1,0 +1,142 @@
+name: PDFCraft native candidate
+on:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/release-candidate.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pdfcraft-native-candidate-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  RUST_IMAGE: rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6
+  NODE_IMAGE: node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+jobs:
+  build:
+    name: Build Linux GNU ${{ matrix.cpu }}
+    timeout-minutes: 35
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, cpu: x64, host: x86_64, elf: 'Advanced Micro Devices X86-64' }
+          - { runner: ubuntu-24.04-arm, cpu: arm64, host: aarch64, elf: AArch64 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Compile on native Bookworm and verify ELF
+        env:
+          CPU: ${{ matrix.cpu }}
+          HOST: ${{ matrix.host }}
+          ELF: ${{ matrix.elf }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(uname -m)" = "$HOST"
+          docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo \
+            -v "$PWD:/src" -w /src "$RUST_IMAGE" \
+            bash -ceu 'rustc -vV; ldd --version; bash scripts/build-native.sh'
+          f="npm/pdfcraft-node.linux-$CPU-gnu.node"
+          LC_ALL=C readelf --file-header "$f" | grep -F "$ELF"
+          glibc=$(readelf --version-info "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          printf 'Required glibc: %s\n' "$glibc"
+          test "$(printf '%s\n' "${glibc#GLIBC_}" '2.36' | sort -V | tail -1)" = '2.36'
+          sha256sum "$f"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: addon-${{ matrix.cpu }}
+          path: npm/pdfcraft-node.linux-${{ matrix.cpu }}-gnu.node
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: addon-*
+          merge-multiple: true
+          path: npm
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.22.3
+      - name: Pack both addons and record artifact provenance
+        env:
+          RUSTUP_TOOLCHAIN: 1.99.0
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(node --version)" = v24.22.3
+          test -s npm/pdfcraft-node.linux-x64-gnu.node
+          test -s npm/pdfcraft-node.linux-arm64-gnu.node
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo --version
+          npm --version
+          cargo install cargo-about --version 0.9.0 --locked --features cli --root "$RUNNER_TEMP/pdfcraft-tools"
+          export PATH="$RUNNER_TEMP/pdfcraft-tools/bin:$PATH"
+          test -x "$RUNNER_TEMP/pdfcraft-tools/bin/cargo-about"
+          cargo about --version | grep -F '0.9.0'
+          bash scripts/package-native.sh
+          (cd npm-dist; test "$(find . -maxdepth 1 -name '*.tgz' | wc -l)" = 3; sha256sum -- *.tgz > SHA256SUMS)
+          printf '%s\n' "$CANDIDATE_SHA" > npm-dist/SOURCE_SHA
+          cat npm-dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pdfcraft-candidate
+          path: |
+            npm-dist/*.tgz
+            npm-dist/SHA256SUMS
+            npm-dist/SOURCE_SHA
+          if-no-files-found: error
+          retention-days: 7
+
+  test-package:
+    name: Install and execute on Linux GNU ${{ matrix.cpu }}
+    needs: assemble
+    timeout-minutes: 25
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, cpu: x64, host: x86_64 }
+          - { runner: ubuntu-24.04-arm, cpu: arm64, host: aarch64 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pdfcraft-candidate
+          path: npm-dist
+      - name: Offline installed-package suite in clean Node 24 Bookworm
+        env:
+          CPU: ${{ matrix.cpu }}
+          HOST: ${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$HOST"
+          test "$(cat npm-dist/SOURCE_SHA)" = "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          (cd npm-dist && sha256sum --check SHA256SUMS)
+          docker pull "$NODE_IMAGE"
+          docker run --rm --network none -e CPU \
+            -v "$PWD:/src:ro" -w /src "$NODE_IMAGE" bash -ceu '
+              node -e "const h = process.report.getReport().header; console.log({ arch: process.arch, node: process.version, napi: process.versions.napi, glibc: h.glibcVersionRuntime }); if (process.arch !== process.env.CPU || process.versions.node.split(\".\")[0] !== \"24\" || Number(process.versions.napi) < 9 || h.glibcVersionRuntime !== \"2.36\") process.exit(1)"
+              for tool in gs mutool cargo; do if command -v "$tool"; then exit 1; fi; done
+              bash scripts/test-package.sh
+            '

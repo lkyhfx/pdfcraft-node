@@ -291,3 +291,85 @@ test('1 GiB pipeline bounds, low-memory batch bisection, oversize single page an
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('streaming extractPdfRangesFile pageContentOnly opt-in and fail-closed guards', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-pco-'))
+  const outDir = path.join(dir, 'out')
+  await fs.mkdir(outDir)
+  await fs.writeFile(path.join(outDir, 'foreign.txt'), 'keep')
+
+  const makeSparseLargePdf = async (filePath, extraCatalog) => {
+    const stream = (d, s) => `<< ${d} /Length ${Buffer.byteLength(s)} >>\nstream\n${s}\nendstream`
+    const objs = [
+      `<< /Type /Catalog /Pages 2 0 R ${extraCatalog} >>`,
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] /Resources << /Font << /F0 5 0 R >> /XObject << /Im1 7 0 R >> >> >>',
+      '<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>',
+      stream('', 'BT /F0 60 Tf 20 20 Td (A) Tj ET % PCO-MARKER'),
+      '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 6 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1000] >>',
+      stream('', '1000 0 d0 q 1000 0 0 1000 0 0 cm /Im1 Do Q'),
+      stream('/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode', '00>'),
+      stream('/Type /Metadata /Subtype /XML', '<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="w"?>'),
+      '<< /Type /Outlines /Count 0 >>',
+    ]
+    let s = '%PDF-1.7\n'
+    const off = [0]
+    for (let i = 0; i < objs.length; i++) {
+      off.push(Buffer.byteLength(s))
+      s += `${i + 1} 0 obj\n${objs[i]}\nendobj\n`
+    }
+    const x = Buffer.byteLength(s)
+    s += `xref\n0 ${off.length}\n0000000000 65535 f \n${off.slice(1).map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size ${off.length} >>\nstartxref\n${x}\n%%EOF\n`
+    const small = Buffer.from(s)
+    const gap = 515 * 1024 * 1024
+    const tail = Buffer.from(small.subarray(x).toString().replace(`startxref\n${x}\n`, `startxref\n${x + gap}\n`))
+    const fh = await fs.open(filePath, 'w', 0o600)
+    try {
+      await fh.write(small.subarray(0, x), 0, x, 0)
+      await fh.write(tail, 0, tail.length, x + gap)
+    } finally {
+      await fh.close()
+    }
+  }
+
+  try {
+    const metaPdf = path.join(dir, 'large-meta.pdf')
+    await makeSparseLargePdf(metaPdf, '/Metadata 8 0 R /Outlines 9 0 R')
+    const origSize = (await fs.stat(metaPdf)).size
+    assert.ok(origSize > 512 * 1024 * 1024)
+
+    await assert.rejects(
+      api.extractPdfRangesFile(metaPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: 'yes' }),
+      code('INVALID_ARGUMENT'),
+    )
+    // Default strict mode rejects /Metadata and /Outlines and leaves foreign file untouched.
+    await assert.rejects(
+      api.extractPdfRangesFile(metaPdf, outDir, [{ start: 1, end: 1 }]),
+      code('UNSUPPORTED'),
+    )
+    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+
+    // Opt-in pageContentOnly extracts readable page with marker and resources intact.
+    const extracted = await api.extractPdfRangesFile(metaPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true })
+    assert.equal(extracted.length, 1)
+    assert.equal((await api.getPdfInfoFile(extracted[0].path)).pageCount, 1)
+    const outBytes = await fs.readFile(extracted[0].path)
+    assert.ok(outBytes.includes(Buffer.from('PCO-MARKER')))
+    const png = await api.renderPdfPage(outBytes, 1, { dpi: 72 })
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+    assert.equal((await fs.stat(metaPdf)).size, origSize)
+    await fs.rm(extracted[0].path)
+    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    assert.equal(await fs.readFile(path.join(outDir, 'foreign.txt'), 'utf8'), 'keep')
+
+    // Page-affecting /OCProperties remains rejected even with pageContentOnly: true.
+    const ocgPdf = path.join(dir, 'large-ocg.pdf')
+    await makeSparseLargePdf(ocgPdf, '/OCProperties << /OCGs [] >>')
+    await assert.rejects(
+      api.extractPdfRangesFile(ocgPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true }),
+      code('UNSUPPORTED'),
+    )
+    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
