@@ -246,3 +246,93 @@ fn page_operations_preserve_bookmarks_forms_and_first_doc_attachments() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn stream_pdf_handles_xref_streams_indirect_geometry_and_fails_closed_on_catalog_metadata() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-stream-unit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Standard /Type /XRef + /Type /ObjStm written by pdfcraft_cos::write_full(object_streams=true)
+    let mut doc = Document::new_empty();
+    let pages_ref = doc
+        .get(doc.root().unwrap())
+        .as_dict()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    let rot_ref = doc.add(Object::Int(90));
+    let crop_ref = doc.add(Object::Array(vec![
+        Object::Real(10.0),
+        Object::Real(20.0),
+        Object::Real(210.0),
+        Object::Real(120.0),
+    ]));
+    let content = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+        Dict::new(),
+        b"BT (Marker-Page-1) Tj ET".to_vec(),
+    )));
+    let mut p1 = Dict::new();
+    p1.set(b"Type".to_vec(), Object::name("Page"));
+    p1.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+    p1.set(
+        b"MediaBox".to_vec(),
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(0.0),
+            Object::Real(300.0),
+            Object::Real(400.0),
+        ]),
+    );
+    p1.set(b"CropBox".to_vec(), Object::Ref(crop_ref));
+    p1.set(b"Rotate".to_vec(), Object::Ref(rot_ref));
+    p1.set(b"Contents".to_vec(), Object::Ref(content));
+    let p1_ref = doc.add(Object::Dict(p1));
+    let mut pages_d = doc.get(pages_ref).as_dict().unwrap().clone();
+    pages_d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1_ref)]));
+    pages_d.set(b"Count".to_vec(), Object::Int(1));
+    doc.set(pages_ref, Object::Dict(pages_d));
+
+    let xref_path = dir.join("xref-stream.pdf");
+    let raw_xref = pdfcraft_cos::write_full(
+        &doc,
+        &SaveOptions {
+            object_streams: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(&xref_path, &raw_xref).unwrap();
+
+    let mut spdf =
+        crate::stream_pdf::StreamPdf::open(xref_path.to_str().unwrap(), MAX_INPUT).unwrap();
+    assert_eq!(spdf.page_count(), 1);
+    let geom = spdf.page_geometry().unwrap();
+    // CropBox [10,20,210,120] => 200x100, rotated 90 => 100x200 portrait
+    assert_eq!(geom[0]["width"], 100.0);
+    assert_eq!(geom[0]["height"], 200.0);
+    assert_eq!(geom[0]["rotation"], 90);
+    assert_eq!(geom[0]["orientation"], "portrait");
+    spdf.check_editable(true).unwrap();
+
+    // 2. Fail closed on AcroForm and Outlines
+    for key in [b"AcroForm".as_slice(), b"Outlines".as_slice()] {
+        let mut d = doc.clone();
+        let root = d.root().unwrap();
+        let mut cat = d.get(root).as_dict().unwrap().clone();
+        cat.set(key.to_vec(), Object::Dict(Dict::new()));
+        d.set(root, Object::Dict(cat));
+        let p = dir.join(format!("meta-{}.pdf", String::from_utf8_lossy(key)));
+        std::fs::write(
+            &p,
+            pdfcraft_cos::write_full(&d, &SaveOptions::default()).unwrap(),
+        )
+        .unwrap();
+        let mut mpdf = crate::stream_pdf::StreamPdf::open(p.to_str().unwrap(), MAX_INPUT).unwrap();
+        let err = mpdf.check_editable(false).unwrap_err();
+        assert!(err.reason.contains("ERR_PDFCRAFT_UNSUPPORTED"));
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

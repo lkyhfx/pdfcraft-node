@@ -222,30 +222,22 @@ fn try_stream_op(r: &Request) -> Result<Option<String>> {
     if r.op != "info" && r.op != "batches" {
         return Ok(None);
     }
-    match StreamPdf::open(&r.inputs[0], r.max_input_bytes) {
-        Ok(mut pdf) => {
-            if r.op == "info" {
-                return Ok(Some(
-                    json!({
-                        "pageCount": pdf.page_count(),
-                        "version": pdf.version(),
-                        "pages": pdf.page_geometry()?
-                    })
-                    .to_string(),
-                ));
-            }
-            Ok(Some(run_batches(r, &mut pdf)?))
-        }
-        Err(e)
-            if e.reason.contains("xref stream requires full loader")
-                && std::fs::metadata(&r.inputs[0])
-                    .map(|m| m.len() <= MAX_INPUT as u64)
-                    .unwrap_or(false) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
+    let file_len = std::fs::metadata(&r.inputs[0]).map_err(crate::io)?.len();
+    if file_len <= MAX_INPUT as u64 {
+        return Ok(None);
     }
+    let mut pdf = StreamPdf::open(&r.inputs[0], r.max_input_bytes)?;
+    if r.op == "info" {
+        return Ok(Some(
+            json!({
+                "pageCount": pdf.page_count(),
+                "version": pdf.version(),
+                "pages": pdf.page_geometry()?
+            })
+            .to_string(),
+        ));
+    }
+    Ok(Some(run_batches(r, &mut pdf)?))
 }
 pub(crate) fn run(r: &Request) -> Result<String> {
     validate_inputs(r)?;

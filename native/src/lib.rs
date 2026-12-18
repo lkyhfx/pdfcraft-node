@@ -4,6 +4,7 @@ mod pages;
 mod render;
 mod stream_extract;
 mod stream_pdf;
+mod stream_xref;
 use napi::{Env, Error, Result, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde::Deserialize;

@@ -1,13 +1,19 @@
-use crate::{MAX_PAGES, err, invalid, io};
+use crate::{
+    MAX_PAGES, err, invalid, io,
+    stream_xref::{
+        XrefLoc, check_catalog_preserved, find_bytes, parse_objstm, parse_xref_section, read_at,
+        rfind_bytes,
+    },
+};
 use napi::Result;
 use pdfcraft_cos::{Dict, Lexer, ObjRef, Object};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 
 const MAX_REVISIONS: usize = 64;
 const MAX_TREE_DEPTH: usize = 64;
+const MAX_OBJSTM_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StreamSpan {
@@ -43,24 +49,9 @@ pub(crate) struct StreamPdf {
     pub file_len: u64,
     version: String,
     pub root: ObjRef,
-    entries: HashMap<u32, u64>,
+    entries: HashMap<u32, XrefLoc>,
+    objstm_cache: HashMap<u32, Vec<Object>>,
     pub pages: Vec<PageEntry>,
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).rposition(|w| w == needle)
-}
-
-fn read_at(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(offset)).map_err(io)?;
-    let mut buf = vec![0u8; len];
-    let n = file.read(&mut buf).map_err(io)?;
-    buf.truncate(n);
-    Ok(buf)
 }
 
 fn parse_header_version(file: &mut File) -> Result<String> {
@@ -86,83 +77,6 @@ fn parse_startxref(file: &mut File, file_len: u64) -> Result<u64> {
         .map_err(|_| invalid("invalid startxref offset"))
 }
 
-fn parse_xref_section(
-    file: &mut File,
-    file_len: u64,
-    offset: u64,
-    entries: &mut HashMap<u32, u64>,
-) -> Result<Dict> {
-    if offset >= file_len {
-        return Err(invalid("xref offset out of bounds"));
-    }
-    let mut buf = Vec::new();
-    let mut cur = offset;
-    let first_chunk = read_at(file, cur, 65536)?;
-    if first_chunk.is_empty() {
-        return Err(invalid("unexpected EOF in xref"));
-    }
-    let trimmed = first_chunk
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .map(|i| &first_chunk[i..])
-        .unwrap_or(&[]);
-    if !trimmed.starts_with(b"xref") {
-        return Err(err("UNSUPPORTED", "xref stream requires full loader"));
-    }
-    buf.extend_from_slice(&first_chunk);
-    cur += first_chunk.len() as u64;
-    let trailer_pos = loop {
-        if let Some(p) = find_bytes(&buf, b"trailer") {
-            let extra = read_at(file, cur, 4096)?;
-            buf.extend_from_slice(&extra);
-            break p;
-        }
-        let chunk = read_at(file, cur, 65536)?;
-        if chunk.is_empty() {
-            return Err(invalid("unexpected EOF in xref"));
-        }
-        buf.extend_from_slice(&chunk);
-        cur += chunk.len() as u64;
-        if buf.len() > 32 * 1024 * 1024 {
-            return Err(invalid("xref table exceeds limit"));
-        }
-    };
-    let text = std::str::from_utf8(&buf[..trailer_pos]).map_err(invalid)?;
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next().ok_or_else(|| invalid("empty xref"))?;
-    if !first.starts_with("xref") {
-        return Err(err("UNSUPPORTED", "xref stream requires full loader"));
-    }
-    while let Some(line) = lines.next() {
-        let mut parts = line.split_whitespace();
-        let start_num: u32 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| invalid("invalid xref subsection"))?;
-        let count: u32 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| invalid("invalid xref count"))?;
-        for i in 0..count {
-            let row = lines.next().ok_or_else(|| invalid("truncated xref"))?;
-            let mut cols = row.split_whitespace();
-            let off: u64 = cols
-                .next()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| invalid("invalid xref entry"))?;
-            let _gen = cols.next();
-            if cols.next() == Some("n") {
-                entries.entry(start_num + i).or_insert(off);
-            }
-        }
-    }
-    let mut lex = Lexer::new(&buf, trailer_pos + 7);
-    match lex.object().map_err(invalid)? {
-        Object::Dict(d) => Ok(d),
-        _ => Err(invalid("trailer is not a dictionary")),
-    }
-}
-
 fn parse_rect(obj: &Object) -> Option<[f64; 4]> {
     let arr = obj.as_array()?;
     if arr.len() != 4 {
@@ -174,6 +88,14 @@ fn parse_rect(obj: &Object) -> Option<[f64; 4]> {
         arr[2].as_f64()?,
         arr[3].as_f64()?,
     ])
+}
+
+fn intersect_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
+    let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
+    let (bx0, bx1) = (b[0].min(b[2]), b[0].max(b[2]));
+    let (by0, by1) = (b[1].min(b[3]), b[1].max(b[3]));
+    [ax0.max(bx0), ay0.max(by0), ax1.min(bx1), ay1.min(by1)]
 }
 
 impl StreamPdf {
@@ -215,6 +137,7 @@ impl StreamPdf {
             version,
             root,
             entries,
+            objstm_cache: HashMap::new(),
             pages: Vec::new(),
         };
         pdf.init_catalog_and_pages()?;
@@ -272,8 +195,10 @@ impl StreamPdf {
         {
             inh.crop_box = Some(r);
         }
-        if let Some(Object::Int(rot)) = dict.get(b"Rotate") {
-            inh.rotate = *rot;
+        if let Some(rot_obj) = dict.get(b"Rotate").cloned()
+            && let Object::Int(rot) = self.resolve(&rot_obj)?
+        {
+            inh.rotate = rot;
         }
         if let Some(res) = dict.get(b"Resources").cloned() {
             inh.resources = Some(res);
@@ -300,10 +225,10 @@ impl StreamPdf {
                 let media_box = inh
                     .media_box
                     .ok_or_else(|| invalid("page missing MediaBox"))?;
-                let user_unit = dict
-                    .get(b"UserUnit")
-                    .and_then(Object::as_f64)
-                    .unwrap_or(1.0);
+                let user_unit = match dict.get(b"UserUnit").cloned() {
+                    Some(u) => self.resolve(&u)?.as_f64().unwrap_or(1.0),
+                    None => 1.0,
+                };
                 self.pages.push(PageEntry {
                     obj_ref: node_ref,
                     media_box,
@@ -318,11 +243,7 @@ impl StreamPdf {
         Ok(())
     }
 
-    pub(crate) fn read_stored(&mut self, num: u32) -> Result<StoredObj> {
-        let offset = *self
-            .entries
-            .get(&num)
-            .ok_or_else(|| invalid(format!("missing object {num}")))?;
+    fn read_in_use(&mut self, num: u32, offset: u64) -> Result<StoredObj> {
         let mut size = 65536usize;
         let (obj, stream_pos) = loop {
             let buf = read_at(&mut self.file, offset, size)?;
@@ -387,6 +308,35 @@ impl StreamPdf {
         Ok(StoredObj::Value(obj))
     }
 
+    pub(crate) fn read_stored(&mut self, num: u32) -> Result<StoredObj> {
+        let loc = *self
+            .entries
+            .get(&num)
+            .ok_or_else(|| invalid(format!("missing object {num}")))?;
+        match loc {
+            XrefLoc::InUse(offset) => self.read_in_use(num, offset),
+            XrefLoc::Compressed(stm_num, idx) => {
+                if !self.objstm_cache.contains_key(&stm_num) {
+                    let (dict, span) = match self.read_stored(stm_num)? {
+                        StoredObj::Stream(d, s) => (d, s),
+                        _ => return Err(invalid("ObjStm is not a stream")),
+                    };
+                    if span.length > MAX_OBJSTM_BYTES {
+                        return Err(invalid("ObjStm exceeds limit"));
+                    }
+                    let raw = read_at(&mut self.file, span.offset, span.length as usize)?;
+                    let objs = parse_objstm(&dict, raw)?;
+                    self.objstm_cache.insert(stm_num, objs);
+                }
+                let obj = self.objstm_cache[&stm_num]
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| invalid("ObjStm index out of bounds"))?;
+                Ok(StoredObj::Value(obj))
+            }
+        }
+    }
+
     pub(crate) fn read_dict(&mut self, num: u32) -> Result<Dict> {
         match self.read_stored(num)? {
             StoredObj::Value(Object::Dict(d)) | StoredObj::Stream(d, _) => Ok(d),
@@ -417,7 +367,10 @@ impl StreamPdf {
         self.pages
             .iter()
             .map(|p| {
-                let b = p.crop_box.unwrap_or(p.media_box);
+                let b = p
+                    .crop_box
+                    .map(|c| intersect_rect(p.media_box, c))
+                    .unwrap_or(p.media_box);
                 let mut w = (b[2] - b[0]).abs() * p.user_unit;
                 let mut h = (b[3] - b[1]).abs() * p.user_unit;
                 if p.rotate == 90 || p.rotate == 270 {
@@ -432,37 +385,10 @@ impl StreamPdf {
             .collect()
     }
 
-    pub(crate) fn check_editable(&mut self, strict_metadata: bool) -> Result<()> {
+    pub(crate) fn check_editable(&mut self, _strict_metadata: bool) -> Result<()> {
         let catalog = self.read_dict(self.root.num)?;
         check_obj_guards(&Object::Dict(catalog.clone()))?;
-        if catalog.contains(b"StructTreeRoot") || catalog.contains(b"Threads") {
-            return Err(err(
-                "UNSUPPORTED",
-                "page edits cannot preserve structure trees or article threads",
-            ));
-        }
-        if let Some(acro) = catalog.get(b"AcroForm").cloned() {
-            let resolved = self.resolve(&acro)?;
-            check_obj_guards(&resolved)?;
-        }
-        if strict_metadata {
-            if catalog.contains(b"AF") {
-                return Err(err(
-                    "UNSUPPORTED",
-                    "file page extraction cannot preserve document-level attachments",
-                ));
-            }
-            if let Some(names) = catalog.get(b"Names").cloned()
-                && let Object::Dict(nd) = self.resolve(&names)?
-                && nd.contains(b"EmbeddedFiles")
-            {
-                return Err(err(
-                    "UNSUPPORTED",
-                    "file page extraction cannot preserve document-level attachments",
-                ));
-            }
-        }
-        Ok(())
+        check_catalog_preserved(&catalog)
     }
 }
 
