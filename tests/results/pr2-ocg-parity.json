@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-12-18T12:18:49.871Z",
+  "node": "v24.22.3",
+  "arch": "x64",
+  "smallInputBytes": 693,
+  "largeInputBytes": 540017339,
+  "sourceRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
+    "hasCatalogOCProperties": true
+  },
+  "mupdfLegacyExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "totalDark": 2600,
+    "onRegionDark": 100,
+    "offRegionDark": 2500,
+    "hasCatalogOCProperties": false
+  },
+  "nativeSmallExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
+    "hasCatalogOCProperties": true
+  },
+  "nativeLargeExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
+    "hasCatalogOCProperties": true
+  },
+  "foreignPreserved": true
+}

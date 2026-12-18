@@ -334,3 +334,136 @@ fn stream_pdf_page_content_only_allows_metadata_and_outlines_only() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn build_ocg_fixture(oc_prop: &str, ocg_dict: &str) -> Vec<u8> {
+    let content = b"0 0 0 rg 10 10 10 10 re f\n/OC /LayerA BDC 30 30 50 50 re f EMC";
+    let objs = [
+        format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {oc_prop} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] /Resources << /Properties << /LayerA 5 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), std::str::from_utf8(content).unwrap()),
+        ocg_dict.into(),
+    ];
+    let mut s = String::from("%PDF-1.7\n");
+    let mut off = vec![0usize];
+    for (i, o) in objs.iter().enumerate() {
+        off.push(s.len());
+        s.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let x = s.len();
+    s.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", off.len()));
+    for &o in &off[1..] {
+        s.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    s.push_str(&format!(
+        "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{x}\n%%EOF\n",
+        off.len()
+    ));
+    s.into_bytes()
+}
+
+#[test]
+fn stream_pdf_preserves_supported_oc_properties_and_rejects_unsupported_oc() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-stream-ocg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok_path = dir.join("ocg-ok.pdf");
+    std::fs::write(
+        &ok_path,
+        build_ocg_fixture(
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R] /Order [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+    )
+    .unwrap();
+    let out_path = dir.join("ocg-out.pdf");
+    let mut spdf =
+        crate::stream_pdf::StreamPdf::open(ok_path.to_str().unwrap(), MAX_INPUT).unwrap();
+    let req: Request = serde_json::from_value(serde_json::json!({
+        "op": "batches", "inputs": [ok_path], "outputs": [out_path],
+        "maxInputBytes": MAX_INPUT, "maxOutputBytes": 50_000,
+        "ranges": [{"start": 1, "end": 1}], "pageContentOnly": true
+    }))
+    .unwrap();
+    crate::stream_extract::run_batches(&req, &mut spdf).unwrap();
+    let out_txt = String::from_utf8_lossy(&std::fs::read(&out_path).unwrap()).into_owned();
+    assert!(
+        out_txt.contains("/OCProperties")
+            && out_txt.contains("/OFF")
+            && out_txt.contains("/Type /OCG")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stream_pdf_rejects_invalid_oc_properties() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-stream-ocg-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, oc_prop, ocg_dict) in [
+        (
+            "as",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /AS [<< /Event /View >>] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "usage",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) /Usage << >> >>",
+        ),
+        (
+            "base-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /OFF /ON [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "base-unchanged",
+            "<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "unregistered-off",
+            "<< /OCGs [] /D << /BaseState /ON /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "dup-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R 5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "conflict-on-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /ON [5 0 R] /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "bad-order",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /Order [(Group) [5 0 R]] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "bad-name",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /Name /NotAString >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "stale-gen-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 1 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "stale-gen-catalog",
+            "<< /OCGs [5 1 R] /D << /BaseState /ON /OFF [5 1 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+    ] {
+        let bp = dir.join(format!("ocg-bad-{name}.pdf"));
+        std::fs::write(&bp, build_ocg_fixture(oc_prop, ocg_dict)).unwrap();
+        let mut bpdf = crate::stream_pdf::StreamPdf::open(bp.to_str().unwrap(), MAX_INPUT).unwrap();
+        assert!(
+            bpdf.check_editable(true)
+                .unwrap_err()
+                .reason
+                .contains("ERR_PDFCRAFT_UNSUPPORTED")
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

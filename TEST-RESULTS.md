@@ -207,3 +207,28 @@ publication. Both upstream-sync success and dirty-worktree refusal were exercise
   this PR. Existing AI Platform consumers retain pinned MuPDF WASM and registry
   `@lkyhfx/pdfcraft-node@0.1.0` until Dot verifies the CI artifacts, publishes the
   candidate, and migrates AI Platform separately.
+
+## OCG layer fidelity in range extraction (Refs #2)
+
+- **ISO 32000-1 Table 101 validation & preservation (both `<= 512 MiB` and `> 512 MiB`)**:
+  `native/src/stream_pdf.rs`, `native/src/stream_xref.rs`, `native/src/stream_extract.rs`,
+  and `native/src/pages.rs` validate, preserve, and remap Catalog `/OCProperties` and
+  referenced `/OCG` objects for the conforming narrow subset: `/OCGs` (`/Type /OCG` +
+  optional `/Name`), `/D` with `/BaseState /ON` (if present, per ISO 32000-1 Table 101),
+  `/ON`, `/OFF`, `/Order`, `/Name`, `/Creator`, `/ListMode /AllPages`, and empty
+  `/Configs`. Nonstandard `/BaseState /OFF` or `/Unchanged` and unsupported OCG features
+  (`/AS`, `/Usage`, `/Intent`, `/RBGroups`, `/Locked`, non-empty `/Configs`, missing `/D`)
+  fail closed with `ERR_PDFCRAFT_UNSUPPORTED` and zero outputs on both small and large
+  files. Small files without `/OCProperties` retain unchanged organizer behavior.
+- **Rendered pixel-region parity receipt (`tests/results/pr2-ocg-parity.json`)**:
+  - Verified with MuPDF WASM on conforming ON/OFF fixture below (`693 B`) and above
+    (`540,017,339 B`) 512 MiB (10x10 visible square in ON region + 50x50 `/OC /LayerA`
+    default-OFF square in OFF region):
+    - Original source: `onRegionDark: 100`, `offRegionDark: 0` (`hasCatalogOCProperties: true`).
+    - Legacy MuPDF extraction: `onRegionDark: 100`, `offRegionDark: 2500` (`hasCatalogOCProperties: false`).
+    - PDFCraft small (`693 B`) extraction: `onRegionDark: 100`, `offRegionDark: 0` (`hasCatalogOCProperties: true`).
+    - PDFCraft large (`540,017,339 B`) extraction: `onRegionDark: 100`, `offRegionDark: 0` (`hasCatalogOCProperties: true`).
+    - `foreign.txt` and source files intact. No MinerU parity is claimed here.
+- **Verification**: `npm run check` passed on local x64 (12/12 Rust tests, 27/27 Node
+  integration tests, `rust:fmt`, `rust:lines`, `rust:clippy`). External dual-arch native
+  CI verification on the PR head is **pending** until the GitHub Actions jobs pass.

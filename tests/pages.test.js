@@ -361,7 +361,7 @@ test('streaming extractPdfRangesFile pageContentOnly opt-in and fail-closed guar
     assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
     assert.equal(await fs.readFile(path.join(outDir, 'foreign.txt'), 'utf8'), 'keep')
 
-    // Page-affecting /OCProperties remains rejected even with pageContentOnly: true.
+    // Unsupported /OCProperties (missing /D) remains rejected even with pageContentOnly: true.
     const ocgPdf = path.join(dir, 'large-ocg.pdf')
     await makeSparseLargePdf(ocgPdf, '/OCProperties << /OCGs [] >>')
     await assert.rejects(
@@ -369,6 +369,131 @@ test('streaming extractPdfRangesFile pageContentOnly opt-in and fail-closed guar
       code('UNSUPPORTED'),
     )
     assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF and rejects unsupported OCG configs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-ocg-'))
+  const outDir = path.join(dir, 'out')
+  await fs.mkdir(outDir)
+  await fs.writeFile(path.join(outDir, 'foreign.txt'), 'keep')
+
+  const makeOcg = async (filePath, ocProp, ocgDict, large) => {
+    const c = '0 0 0 rg 10 10 10 10 re f\n/OC /LayerA BDC 30 30 50 50 re f EMC'
+    const objs = [
+      `<< /Type /Catalog /Pages 2 0 R /OCProperties ${ocProp} >>`,
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] /Resources << /Properties << /LayerA 5 0 R >> >> >>',
+      '<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>',
+      `<< /Length ${Buffer.byteLength(c)} >>\nstream\n${c}\nendstream`,
+      ocgDict,
+    ]
+    let s = '%PDF-1.7\n'
+    const off = [0]
+    for (let i = 0; i < objs.length; i++) {
+      off.push(Buffer.byteLength(s))
+      s += `${i + 1} 0 obj\n${objs[i]}\nendobj\n`
+    }
+    const x = Buffer.byteLength(s)
+    const tail = offset => Buffer.from(`xref\n0 ${off.length}\n0000000000 65535 f \n${off.slice(1).map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size ${off.length} >>\nstartxref\n${offset}\n%%EOF\n`)
+    if (!large) {
+      await fs.writeFile(filePath, Buffer.concat([Buffer.from(s), tail(x)]), { mode: 0o600 })
+      return
+    }
+    const gap = 515 * 1024 * 1024
+    const fh = await fs.open(filePath, 'w', 0o600)
+    try {
+      const prefix = Buffer.from(s)
+      await fh.write(prefix, 0, prefix.length, 0)
+      const suffix = tail(x + gap)
+      await fh.write(suffix, 0, suffix.length, x + gap)
+    } finally {
+      await fh.close()
+    }
+  }
+
+  const decodePngDarkRegions = (buf) => {
+    const zlib = require('node:zlib')
+    let pos = 8, w = 0, h = 0, ct = 0
+    const idats = []
+    while (pos < buf.length) {
+      const len = buf.readUInt32BE(pos), type = buf.subarray(pos + 4, pos + 8).toString()
+      const data = buf.subarray(pos + 8, pos + 8 + len)
+      if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); ct = data[9] }
+      else if (type === 'IDAT') idats.push(data)
+      pos += 12 + len
+    }
+    const bpp = ct === 6 ? 4 : ct === 2 ? 3 : 1
+    const raw = zlib.inflateSync(Buffer.concat(idats))
+    const stride = w * bpp, out = Buffer.alloc(h * stride)
+    for (let y = 0; y < h; y++) {
+      const f = raw[y * (stride + 1)]
+      for (let i = 0; i < stride; i++) {
+        const x = raw[y * (stride + 1) + 1 + i]
+        const a = i >= bpp ? out[y * stride + i - bpp] : 0
+        const b = y > 0 ? out[(y - 1) * stride + i] : 0
+        const c = (y > 0 && i >= bpp) ? out[(y - 1) * stride + i - bpp] : 0
+        let v = x
+        if (f === 1) v = (x + a) & 255
+        else if (f === 2) v = (x + b) & 255
+        else if (f === 3) v = (x + ((a + b) >> 1)) & 255
+        else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255 }
+        out[y * stride + i] = v
+      }
+    }
+    let onDark = 0, offDark = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (out[(y * w + x) * bpp] < 100) {
+        if (x >= 10 && x < 20 && y >= 80 && y < 90) onDark++
+        if (x >= 30 && x < 80 && y >= 20 && y < 70) offDark++
+      }
+    }
+    return { onDark, offDark }
+  }
+
+  try {
+    for (const [label, large, opts] of [
+      ['small-default', false, {}],
+      ['small-pco', false, { pageContentOnly: true }],
+      ['large-default', true, {}],
+      ['large-pco', true, { pageContentOnly: true }],
+    ]) {
+      const okPdf = path.join(dir, `${label}-ocg-ok.pdf`)
+      await makeOcg(
+        okPdf,
+        '<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R] /Order [5 0 R] >> >>',
+        '<< /Type /OCG /Name (Optional Draft Layer) >>',
+        large,
+      )
+      const extracted = await api.extractPdfRangesFile(okPdf, outDir, [{ start: 1, end: 1 }], opts)
+      assert.equal(extracted.length, 1)
+      assert.equal((await api.getPdfInfoFile(extracted[0].path)).pageCount, 1)
+      const outBytes = await fs.readFile(extracted[0].path)
+      assert.ok(outBytes.includes(Buffer.from('/OCProperties')))
+      assert.ok(outBytes.includes(Buffer.from('/OFF')))
+      const png = await api.renderPdfPage(outBytes, 1, { dpi: 72 })
+      assert.deepEqual(decodePngDarkRegions(png), { onDark: 100, offDark: 0 })
+      await fs.rm(extracted[0].path)
+      assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    }
+
+    for (const [label, ocProp, large] of [
+      ['as-large', '<< /OCGs [5 0 R] /D << /BaseState /ON /AS [<< /Event /View >>] >> >>', true],
+      ['base-off-large', '<< /OCGs [5 0 R] /D << /BaseState /OFF /ON [5 0 R] >> >>', true],
+      ['base-unchanged-small', '<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>', false],
+      ['unregistered-off-large', '<< /OCGs [] /D << /BaseState /ON /OFF [5 0 R] >> >>', true],
+      ['conflict-on-off-small', '<< /OCGs [5 0 R] /D << /BaseState /ON /ON [5 0 R] /OFF [5 0 R] >> >>', false],
+      ['stale-gen-off-large', '<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 1 R] >> >>', true],
+    ]) {
+      const badPdf = path.join(dir, `ocg-bad-${label}.pdf`)
+      await makeOcg(badPdf, ocProp, '<< /Type /OCG /Name (Optional Draft Layer) >>', large)
+      await assert.rejects(
+        api.extractPdfRangesFile(badPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true }),
+        code('UNSUPPORTED'),
+      )
+      assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
