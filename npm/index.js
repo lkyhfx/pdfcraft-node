@@ -116,11 +116,13 @@ async function run(op, sources, destinations, extra, o) {
       if (op === 'batches' || (op === 'split' && destinations.every(Boolean))) {
         const manifest = []
         for (const item of result) {
+          if (o.signal?.aborted) throw error('CANCELLED', 'operation cancelled')
           const destination = destinations[item.index]
           await fs.rename(outputs[item.index], destination)
           published.push(destination)
           manifest.push({ path: destination, start: item.start, end: item.end, pageCount: item.pageCount, bytes: item.bytes })
         }
+        if (o.signal?.aborted) throw error('CANCELLED', 'operation cancelled')
         return manifest
       }
       const buffers = []

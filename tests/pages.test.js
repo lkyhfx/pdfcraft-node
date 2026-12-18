@@ -210,3 +210,33 @@ test('PDF 2.0 Associated Files (/AF) and bookmark-only fixtures are guarded inde
     assert.deepEqual(await fs.readdir(outDir), [])
   } finally { await fs.rm(dir, { recursive: true, force: true }) }
 })
+
+test('aborting immediately after first multi-file rename rolls back all outputs and staging files', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-abort-pub-'))
+  const origRename = fs.rename
+  try {
+    const input = path.join(dir, 'input.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(input, pdf())
+
+    for (const runOp of [
+      signal => api.splitPdfFile(input, outDir, [{ start: 1, end: 1 }, { start: 2, end: 3 }], { signal }),
+      signal => api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], { maxRangePages: 2, signal }),
+    ]) {
+      const ac = new AbortController()
+      let renames = 0
+      fs.rename = async (...args) => {
+        const res = await origRename(...args)
+        if (++renames === 1) ac.abort()
+        return res
+      }
+      await assert.rejects(runOp(ac.signal), code('CANCELLED'))
+      assert.equal(renames, 1)
+      assert.deepEqual(await fs.readdir(outDir), [])
+    }
+  } finally {
+    fs.rename = origRename
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
