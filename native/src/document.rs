@@ -102,19 +102,21 @@ pub(crate) fn save(
     object_streams: bool,
     max: usize,
     expected: usize,
-) -> Result<Vec<u8>> {
-    let bytes = write_full(
-        doc,
-        &SaveOptions {
-            object_streams,
-            ..Default::default()
-        },
-    )
-    .map_err(invalid)?;
+) -> Result<Arc<Vec<u8>>> {
+    let bytes = Arc::new(
+        write_full(
+            doc,
+            &SaveOptions {
+                object_streams,
+                ..Default::default()
+            },
+        )
+        .map_err(invalid)?,
+    );
     if bytes.len() > max {
         return Err(err("OUTPUT_TOO_LARGE", "output exceeds limit"));
     }
-    let check = Document::open(Arc::new(bytes.clone())).map_err(invalid)?;
+    let check = Document::open(Arc::clone(&bytes)).map_err(invalid)?;
     if count(&check)? != expected {
         return Err(invalid("output page count mismatch"));
     }

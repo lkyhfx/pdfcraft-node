@@ -199,3 +199,50 @@ fn duplicate_resource_merging_preserves_custom_trailer_references() {
     assert_eq!(image_count, 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn page_operations_preserve_bookmarks_forms_and_first_doc_attachments() {
+    let data = include_bytes!("../../tests/fixtures/rich.pdf");
+    let mut untagged = Document::open(Arc::new(data.to_vec())).unwrap();
+    let root = untagged.root().unwrap();
+    untagged
+        .update_dict(root, |d| {
+            d.remove(b"StructTreeRoot");
+        })
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-compat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("input.pdf");
+    let selected = dir.join("selected.pdf");
+    let removed = dir.join("removed.pdf");
+    std::fs::write(
+        &input,
+        pdfcraft_cos::write_full(&untagged, &SaveOptions::default()).unwrap(),
+    )
+    .unwrap();
+
+    let sel_req: Request = serde_json::from_value(serde_json::json!({
+        "op": "select", "inputs": [input], "outputs": [selected],
+        "maxInputBytes": MAX_INPUT, "maxOutputBytes": MAX_FILE_OUTPUT, "pages": [1, 3]
+    }))
+    .unwrap();
+    pages::run(&sel_req).unwrap();
+    let sel_doc = document::load(selected.to_str().unwrap(), MAX_INPUT).unwrap();
+    assert_eq!(document::count(&sel_doc).unwrap(), 2);
+    assert_eq!(pdfcraft_organize::bookmarks(&sel_doc).len(), 1);
+
+    let rem_req: Request = serde_json::from_value(serde_json::json!({
+        "op": "remove", "inputs": [input], "outputs": [removed],
+        "maxInputBytes": MAX_INPUT, "maxOutputBytes": MAX_FILE_OUTPUT, "pages": [2]
+    }))
+    .unwrap();
+    pages::run(&rem_req).unwrap();
+    let rem_doc = document::load(removed.to_str().unwrap(), MAX_INPUT).unwrap();
+    assert_eq!(document::count(&rem_doc).unwrap(), 2);
+    assert_eq!(pdfcraft_organize::bookmarks(&rem_doc).len(), 1);
+    assert_eq!(
+        pdfcraft_organize::attachment_keys(&rem_doc),
+        vec!["note.txt"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

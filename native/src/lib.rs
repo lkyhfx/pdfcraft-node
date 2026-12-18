@@ -21,6 +21,8 @@ pub(crate) fn io(e: std::io::Error) -> Error {
 }
 pub(crate) const MAX_INPUT: usize = 512 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_FILE_OUTPUT: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_FILE_OUTPUTS: usize = 1000;
 pub(crate) const MAX_PAGES: usize = 10_000;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -43,6 +45,7 @@ pub(crate) struct Request {
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
     pub max_batch_bytes: Option<usize>,
+    pub max_single_output_bytes: Option<usize>,
     pub max_range_pages: Option<u32>,
     pub transparent: Option<bool>,
 }
@@ -74,9 +77,9 @@ impl Task for Job {
             if r.max_input_bytes == 0
                 || r.max_input_bytes > MAX_INPUT
                 || r.max_output_bytes == 0
-                || r.max_output_bytes > MAX_OUTPUT
+                || r.max_output_bytes > MAX_FILE_OUTPUT
                 || r.inputs.len() > 128
-                || r.outputs.len() > 128
+                || r.outputs.len() > MAX_FILE_OUTPUTS
             {
                 return Err(err(
                     "INVALID_ARGUMENT",

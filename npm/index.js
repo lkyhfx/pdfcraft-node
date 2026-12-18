@@ -6,6 +6,8 @@ const { fork } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const INPUT = 512 * 1024 * 1024
 const OUTPUT = 256 * 1024 * 1024
+const FILE_OUTPUT = 512 * 1024 * 1024
+const FILE_OUTPUTS = 1000
 let running = 0
 let retained = 0
 const queue = []
@@ -15,12 +17,13 @@ function integer(value, fallback, max, name) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) throw error('INVALID_ARGUMENT', `${name} must be 1..${max}`)
   return value
 }
-function options(o = {}) {
+function options(o = {}, maxOutput = OUTPUT) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw error('INVALID_ARGUMENT', 'options must be an object')
   if (o.signal !== undefined && !(o.signal instanceof AbortSignal)) throw error('INVALID_ARGUMENT', 'signal must be an AbortSignal')
   if (o.signal?.aborted) throw error('CANCELLED', 'operation cancelled')
-  return { ...o, maxInputBytes: integer(o.maxInputBytes, INPUT, INPUT, 'maxInputBytes'), maxOutputBytes: integer(o.maxOutputBytes, OUTPUT, OUTPUT, 'maxOutputBytes'), timeoutMs: integer(o.timeoutMs, 120000, 300000, 'timeoutMs') }
+  return { ...o, maxInputBytes: integer(o.maxInputBytes, INPUT, INPUT, 'maxInputBytes'), maxOutputBytes: integer(o.maxOutputBytes, OUTPUT, maxOutput, 'maxOutputBytes'), timeoutMs: integer(o.timeoutMs, 120000, 300000, 'timeoutMs') }
 }
+function fileOptions(o) { return options(o, FILE_OUTPUT) }
 function filename(p) {
   if (typeof p !== 'string' || !p || p.includes('\0')) throw error('INVALID_ARGUMENT', 'invalid file path')
   return path.resolve(p)
@@ -110,13 +113,13 @@ async function run(op, sources, destinations, extra, o) {
       const result = await execute({ op, inputs, outputs, maxInputBytes: o.maxInputBytes, maxOutputBytes: o.maxOutputBytes, ...extra }, o)
       if (o.signal?.aborted) throw error('CANCELLED', 'operation cancelled')
       if (!destinations.length) return result
-      if (op === 'batches') {
+      if (op === 'batches' || (op === 'split' && destinations.every(Boolean))) {
         const manifest = []
         for (const item of result) {
           const destination = destinations[item.index]
           await fs.rename(outputs[item.index], destination)
           published.push(destination)
-          manifest.push({ path: destination, start: item.start, end: item.end, bytes: item.bytes })
+          manifest.push({ path: destination, start: item.start, end: item.end, pageCount: item.pageCount, bytes: item.bytes })
         }
         return manifest
       }
@@ -155,8 +158,8 @@ function pages(value) {
   if (!Array.isArray(value) || !value.length || value.length > 10000 || value.some(p => !Number.isInteger(p) || p < 1 || p > 10000)) throw error('PAGE_RANGE', 'provide 1..10000 integer page numbers')
   return [...value]
 }
-function ranges(value) {
-  if (!Array.isArray(value) || !value.length || value.length > 128) throw error('PAGE_RANGE', 'provide 1..128 inclusive ranges')
+function ranges(value, max = 128) {
+  if (!Array.isArray(value) || !value.length || value.length > max) throw error('PAGE_RANGE', `provide 1..${max} inclusive ranges`)
   return value.map(r => {
     if (!r || !Number.isInteger(r.start) || !Number.isInteger(r.end) || r.start < 1 || r.end < r.start || r.end > 10000) throw error('PAGE_RANGE', 'invalid page range')
     return { start: r.start, end: r.end }
@@ -181,7 +184,7 @@ exports.mergePdfs = async (inputs, opts) => {
   return run('merge', sources(inputs, o, false), [null], {}, o)
 }
 exports.mergePdfFiles = async (inputs, output, opts) => {
-  const o = options(opts)
+  const o = fileOptions(opts)
   return run('merge', sources(inputs, o, true), [filename(output)], {}, o)
 }
 exports.selectPdfPages = async (input, selected, opts) => {
@@ -202,14 +205,32 @@ exports.splitPdf = async (input, selected, opts) => {
   return Array.isArray(result) ? result : [result]
 }
 exports.extractPdfPagesFile = async (input, output, selected, opts) => {
-  const o = options(opts), list = pages(selected)
+  const o = fileOptions(opts), list = pages(selected)
   return run('select', [filename(input)], [filename(output)], { pages: list }, o)
 }
+exports.removePdfPagesFile = async (input, output, selected, opts) => {
+  const o = fileOptions(opts), list = pages(selected)
+  return run('remove', [filename(input)], [filename(output)], { pages: list }, o)
+}
+exports.replacePdfPagesFile = async (input, replacement, output, selected, opts) => {
+  const o = fileOptions(opts), list = pages(selected)
+  return run('replace', sources([input, replacement], o, true), [filename(output)], { pages: list }, o)
+}
+exports.splitPdfFile = async (input, outputDirectory, selected, opts) => {
+  const o = fileOptions(opts)
+  const maxOutputs = integer(o.maxOutputs, FILE_OUTPUTS, FILE_OUTPUTS, 'maxOutputs')
+  const maxSingleOutputBytes = integer(o.maxSingleOutputBytes, o.maxOutputBytes, o.maxOutputBytes, 'maxSingleOutputBytes')
+  const list = ranges(selected, maxOutputs)
+  const dir = filename(outputDirectory), prefix = `pdfcraft-${randomUUID()}`
+  const destinations = list.map((_, i) => path.join(dir, `${prefix}-${i + 1}.pdf`))
+  return run('split', [filename(input)], destinations, { ranges: list, maxSingleOutputBytes }, o)
+}
 exports.extractPdfRangesFile = async (input, outputDirectory, selected, opts) => {
-  const o = options(opts), list = ranges(selected)
+  const o = fileOptions(opts)
   const maxBatchBytes = integer(o.maxBatchBytes, o.maxOutputBytes, o.maxOutputBytes, 'maxBatchBytes')
   const maxRangePages = integer(o.maxRangePages, 128, 128, 'maxRangePages')
-  const maxOutputs = integer(o.maxOutputs, 128, 128, 'maxOutputs')
+  const maxOutputs = integer(o.maxOutputs, 128, FILE_OUTPUTS, 'maxOutputs')
+  const list = ranges(selected, maxOutputs)
   const dir = filename(outputDirectory), prefix = `pdfcraft-${randomUUID()}`
   const destinations = Array.from({ length: maxOutputs }, (_,i) => path.join(dir, `${prefix}-${i + 1}.pdf`))
   return run('batches', [filename(input)], destinations, { ranges: list, maxBatchBytes, maxRangePages }, o)

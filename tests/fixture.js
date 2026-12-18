@@ -1,8 +1,8 @@
 'use strict'
 // Minimal deterministic fixtures only; production PDF parsing/writing stays in Rust.
-function pdf({ version = '1.7', signed = false, encrypted = false, rich = false, tagged = true, image = false, font = 'Helvetica', rotation = 0, userUnit = 1 } = {}) {
+function pdf({ version = '1.7', signed = false, encrypted = false, rich = false, tagged = true, xfa = false, image = false, font = 'Helvetica', rotation = 0, userUnit = 1 } = {}) {
   const objects = [
-    `<< /Type /Catalog /Pages 2 0 R ${rich ? `/Outlines 9 0 R /AcroForm << /Fields [11 0 R] >> /Names << /EmbeddedFiles << /Names [(note.txt) 12 0 R] >> >> /Metadata 14 0 R ${tagged ? '/StructTreeRoot 15 0 R' : ''} /OCProperties << /OCGs [16 0 R] /D << /ON [16 0 R] >> >>` : ''} >>`,
+    `<< /Type /Catalog /Pages 2 0 R ${rich ? `/Outlines 9 0 R /AcroForm << /Fields [11 0 R] ${xfa ? '/XFA [] ' : ''}>> /Names << /EmbeddedFiles << /Names [(note.txt) 12 0 R] >> >> /Metadata 14 0 R ${tagged ? '/StructTreeRoot 15 0 R' : ''} /OCProperties << /OCGs [16 0 R] /D << /ON [16 0 R] >> >>` : ''} >>`,
     '<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>',
   ]
   for (let i = 0; i < 3; i++) {

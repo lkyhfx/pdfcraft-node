@@ -69,3 +69,69 @@ test('page crop geometry applies rotation and UserUnit, forms survive duplicatio
   const form=pdf({rich:true,tagged:false})
   assert.deepEqual(await widths(await api.selectPdfPages(form,[1,1,3])),[200,200,400])
 })
+
+test('file remove, replace, split contracts, 500 MiB / 1000-output bounds, and cleanup', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-file-ops-'))
+  try {
+    const input = path.join(dir, 'input.pdf')
+    const replacement = path.join(dir, 'replacement.pdf')
+    const output = path.join(dir, 'output.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(input, pdf())
+    await fs.writeFile(replacement, pdf())
+
+    // Buffer APIs keep 256 MiB / 128-range caps unchanged.
+    await assert.rejects(api.selectPdfPages(pdf(), [1], { maxOutputBytes: 256 * 1024 * 1024 + 1 }), code('INVALID_ARGUMENT'))
+    const ranges129 = Array.from({ length: 129 }, () => ({ start: 1, end: 1 }))
+    await assert.rejects(api.splitPdf(pdf(), ranges129), code('PAGE_RANGE'))
+
+    // File APIs accept 500 MiB (up to 512 MiB) and reject > 512 MiB.
+    await api.extractPdfPagesFile(input, output, [3, 1, 3], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [400, 200, 400])
+    await assert.rejects(api.extractPdfPagesFile(input, output, [1], { maxOutputBytes: 512 * 1024 * 1024 + 1 }), code('INVALID_ARGUMENT'))
+
+    // File remove: normal and remove-all refusal.
+    await api.removePdfPagesFile(input, output, [2, 2], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [200, 400])
+    await assert.rejects(api.removePdfPagesFile(input, output, [1, 2, 3]), code('PAGE_RANGE'))
+
+    // File replace: discontinuous [3, 1] inserts all replacement pages at earliest position (1).
+    await api.replacePdfPagesFile(input, replacement, output, [3, 1], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.deepEqual(await widths(await fs.readFile(output)), [200, 300, 400, 300])
+
+    // File split: exact ranges, last-page cut point (no empty shard), metadata verification.
+    const shards = await api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.equal(shards.length, 2)
+    assert.deepEqual(shards.map(s => [s.start, s.end, s.pageCount]), [[1, 2, 2], [3, 3, 1]])
+    assert.deepEqual(await widths(await fs.readFile(shards[0].path)), [200, 300])
+    assert.deepEqual(await widths(await fs.readFile(shards[1].path)), [400])
+    for (const s of shards) assert.equal((await fs.stat(s.path)).size, s.bytes)
+
+    // 1000-output ceiling supported; 1001 rejected; limit failures leave no temp/partial files.
+    const singleBytes = shards[1].bytes
+    const before = (await fs.readdir(outDir)).sort()
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxSingleOutputBytes: singleBytes - 1 }), code('OUTPUT_TOO_LARGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 2 }, { start: 3, end: 3 }], { maxOutputBytes: singleBytes + 10 }), code('OUTPUT_TOO_LARGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, [{ start: 1, end: 1 }, { start: 2, end: 2 }], { maxOutputs: 1 }), code('PAGE_RANGE'))
+    await assert.rejects(api.splitPdfFile(input, outDir, Array.from({ length: 1001 }, () => ({ start: 1, end: 1 }))), code('PAGE_RANGE'))
+    assert.deepEqual((await fs.readdir(outDir)).sort(), before)
+
+    const thousandDir = path.join(dir, 'thousand')
+    await fs.mkdir(thousandDir)
+    const thousand = await api.splitPdfFile(input, thousandDir, Array.from({ length: 1000 }, (_, i) => ({ start: (i % 3) + 1, end: (i % 3) + 1 })), { maxOutputBytes: 500 * 1024 * 1024 })
+    assert.equal(thousand.length, 1000)
+    assert.equal(thousand[999].pageCount, 1)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('compatibility guards: encrypted, signed, corrupted, needs-repair, tagged and XFA', async () => {
+  await assert.rejects(api.selectPdfPages(pdf({ encrypted: true }), [1]), code('PASSWORD_REQUIRED'))
+  await assert.rejects(api.selectPdfPages(pdf({ signed: true }), [1]), code('UNSUPPORTED'))
+  await assert.rejects(api.selectPdfPages(Buffer.from('%PDF-1.7\ngarbage'), [1]), code('INVALID_PDF'))
+  // Corrupt xref offset so parser requires repair.
+  const repaired = Buffer.from(pdf().toString('latin1').replace('startxref\n', 'startxref\n99999999\n%'), 'latin1')
+  await assert.rejects(api.selectPdfPages(repaired, [1]), code('INVALID_PDF'))
+  // XFA form rejected.
+  await assert.rejects(api.selectPdfPages(pdf({ rich: true, tagged: false, xfa: true }), [1]), code('UNSUPPORTED'))
+})

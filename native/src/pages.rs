@@ -1,5 +1,5 @@
 use crate::{
-    MAX_PAGES, PageRange, Request,
+    MAX_FILE_OUTPUTS, MAX_PAGES, PageRange, Request,
     document::{count, load, output, save, writable},
     err, invalid,
 };
@@ -7,6 +7,7 @@ use napi::Result;
 use pdfcraft_cos::Document;
 use pdfcraft_organize as org;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) fn indices(pages: &[u32], n: usize) -> Result<Vec<usize>> {
     if pages.is_empty()
@@ -55,7 +56,7 @@ pub(crate) fn geometry(doc: &Document) -> Result<Vec<Value>> {
         Ok(json!({ "width": w, "height": h, "rotation": rotation, "orientation": if w > h { "landscape" } else { "portrait" } }))
     }).collect()
 }
-fn extracted(doc: &Document, selected: &[usize], max: usize) -> Result<Vec<u8>> {
+fn extracted(doc: &Document, selected: &[usize], max: usize) -> Result<Arc<Vec<u8>>> {
     let mut out = org::extract_pages(doc, selected).map_err(invalid)?;
     out.set_version(crate::document::version(doc)?);
     save(&out, true, max, selected.len())
@@ -94,12 +95,12 @@ fn batch(
     let i = manifest.len();
     output(r, i, &bytes)?;
     *total += bytes.len();
-    manifest.push(json!({ "index": i, "start": start, "end": end, "bytes": bytes.len() }));
+    manifest.push(json!({ "index": i, "start": start, "end": end, "pageCount": end - start + 1, "bytes": bytes.len() }));
     Ok(())
 }
 fn split_ranges(r: &Request, doc: &Document, n: usize) -> Result<String> {
-    if r.ranges.is_empty() || r.ranges.len() > 128 {
-        return Err(err("PAGE_RANGE", "provide 1..128 ranges"));
+    if r.ranges.is_empty() || r.ranges.len() > MAX_FILE_OUTPUTS {
+        return Err(err("PAGE_RANGE", "provide 1..1000 ranges"));
     }
     let mut manifest = Vec::new();
     let mut total = 0;
@@ -125,17 +126,22 @@ fn split_ranges(r: &Request, doc: &Document, n: usize) -> Result<String> {
         if r.outputs.len() != r.ranges.len() {
             return Err(err("INVALID_ARGUMENT", "one output per range required"));
         }
+        let single_cap = r.max_single_output_bytes.unwrap_or(r.max_output_bytes);
+        if single_cap == 0 || single_cap > r.max_output_bytes {
+            return Err(err("INVALID_ARGUMENT", "invalid maxSingleOutputBytes"));
+        }
         for (i, rr) in r.ranges.iter().enumerate() {
-            let bytes = extracted(
-                doc,
-                &range(rr, n)?,
-                r.max_output_bytes.saturating_sub(total),
-            )?;
+            let remaining = r.max_output_bytes.saturating_sub(total);
+            let bytes = extracted(doc, &range(rr, n)?, single_cap.min(remaining))?;
             output(r, i, &bytes)?;
             total += bytes.len();
-            manifest.push(
-                json!({ "index": i, "start": rr.start, "end": rr.end, "bytes": bytes.len() }),
-            );
+            manifest.push(json!({
+                "index": i,
+                "start": rr.start,
+                "end": rr.end,
+                "pageCount": rr.end - rr.start + 1,
+                "bytes": bytes.len()
+            }));
         }
     }
     Ok(Value::Array(manifest).to_string())

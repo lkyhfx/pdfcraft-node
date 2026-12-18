@@ -83,7 +83,7 @@ pub(crate) fn run(r: &Request) -> Result<String> {
     let result = bytes
         .as_deref()
         .filter(|b| b.len() < original.len())
-        .unwrap_or(original.as_slice());
+        .map_or(original.as_slice(), |v| v.as_slice());
     if result.len() > r.max_output_bytes {
         return Err(err("OUTPUT_TOO_LARGE", "output exceeds limit"));
     }
