@@ -58,7 +58,128 @@ test('SVG local rasterization, transparency, dimensions and hostile XML/resource
 test('embedded Chinese font PDF can be compressed and rendered', async () => {
   const input=await fs.readFile(path.join(__dirname,'fixtures/chinese.pdf'))
   const compressed=await api.compressPdf(input,{mode:'lossless'})
-  assert.equal((await api.getPdfInfo(compressed)).pageCount,1)
-  const b=await api.renderPdfPage(compressed,1,{dpi:72})
-  assert.ok(b.length>3000)
+  const info=await api.getPdfInfo(compressed)
+  assert.equal(info.pageCount,1)
+  const b72=await api.renderPdfPage(compressed,1,{dpi:72})
+  assert.ok(b72.length>3000)
+  const b150=png(
+    await api.renderPdfPage(compressed,1,{dpi:150}),
+    Math.ceil(info.pages[0].width*150/72),
+    Math.ceil(info.pages[0].height*150/72),
+  )
+  assert.ok(raw(b150).some(v=>v!==255 && v!==0),'150 DPI Chinese render contains ink')
+})
+
+function syntheticPdf(pagesSpec, extraObjs = []) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '']
+  const kids = []
+  for (const p of pagesSpec) {
+    const pageId = objects.length + 1
+    const contentId = pageId + 1
+    kids.push(`${pageId} 0 R`)
+    const crop = p.crop ? `/CropBox [${p.crop.join(' ')}]` : ''
+    const rot = p.rotate ? `/Rotate ${p.rotate}` : ''
+    const uu = p.userUnit ? `/UserUnit ${p.userUnit}` : ''
+    const fontDict = p.fontDict || '<< /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
+    const content = p.content || 'BT /F1 18 Tf 20 50 Td (Hello OCR 12345) Tj ET'
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [${(p.media || [0,0,200,300]).join(' ')}] ${crop} ${rot} ${uu} /Resources << /Font ${fontDict} >> /Contents ${contentId} 0 R >>`)
+    objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`)
+  }
+  for (const o of extraObjs) objects.push(o)
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`
+  let text = '%PDF-1.7\n', offsets = [0]
+  objects.forEach((o, i) => { offsets.push(Buffer.byteLength(text, 'latin1')); text += `${i + 1} 0 obj\n${o}\nendobj\n` })
+  const xref = Buffer.byteLength(text, 'latin1')
+  text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + offsets.slice(1).map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')
+  text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(text, 'latin1')
+}
+
+test('synthetic corpus covers Standard-14, CropBox, rotation, UserUnit and PDF alpha', async () => {
+  for (const font of ['Helvetica', 'Times-Roman', 'Courier', 'Symbol']) {
+    const doc = syntheticPdf([{ fontDict: `<< /F1 << /Type /Font /Subtype /Type1 /BaseFont /${font} >> >>` }])
+    const b = png(await api.renderPdfPage(doc, 1, { dpi: 72 }), 200, 300)
+    assert.ok(raw(b).some(v => v !== 255 && v !== 0), `${font} renders ink`)
+  }
+  for (const [rotate, w, h] of [[0, 200, 300], [90, 300, 200], [180, 200, 300], [270, 300, 200]]) {
+    const doc = syntheticPdf([{ media: [0, 0, 400, 600], crop: [50, 100, 250, 400], rotate }])
+    const info = await api.getPdfInfo(doc)
+    assert.equal(info.pages[0].width, w)
+    assert.equal(info.pages[0].height, h)
+    assert.equal(info.pages[0].rotation, rotate)
+    png(await api.renderPdfPage(doc, 1, { dpi: 72 }), w, h)
+  }
+  const combined = syntheticPdf([{ media: [0, 0, 400, 600], crop: [50, 100, 250, 400], rotate: 90, userUnit: 2 }])
+  png(await api.renderPdfPage(combined, 1, { dpi: 150 }), Math.ceil(600 * 150 / 72), Math.ceil(400 * 150 / 72))
+
+  const blank = syntheticPdf([{ media: [0, 0, 20, 20], content: '' }])
+  const opaque = raw(png(await api.renderPdfPage(blank, 1, { dpi: 72, transparent: false }), 20, 20))
+  const transparent = raw(png(await api.renderPdfPage(blank, 1, { dpi: 72, transparent: true }), 20, 20))
+  assert.equal(opaque[4], 255, 'opaque PDF background alpha is 255')
+  assert.equal(transparent[4], 0, 'transparent PDF background alpha is 0')
+})
+
+test('unembedded CJK and nonstandard fonts fail with stable RENDER code', async () => {
+  const cases = [
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>', content: 'BT /F1 18 Tf 20 50 Td <4E2D6587> Tj ET' }],
+      [
+        '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [6 0 R] >>',
+        '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor 7 0 R >>',
+        '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [0 -200 1000 900] >>',
+      ],
+    ),
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>', content: 'BT /F1 18 Tf 20 50 Td <4E2D6587> Tj ET' }],
+      [
+        '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [6 0 R] >>',
+        '<< /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor 7 0 R >>',
+        '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [0 -200 1000 900] >>',
+      ],
+    ),
+    syntheticPdf(
+      [{ fontDict: '<< /F1 5 0 R >>', content: 'BT /F1 18 Tf 20 50 Td <4E2D6587> Tj ET' }],
+      ['<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UTF16-H /DescendantFonts [] >>'],
+    ),
+    syntheticPdf([{ fontDict: '<< /F1 << /Subtype /TrueType /BaseFont /CustomUnembedded >> >>' }]),
+  ]
+  for (const doc of cases) {
+    await assert.rejects(api.renderPdfPage(doc, 1, { dpi: 72 }), code('RENDER'))
+  }
+})
+
+test('OCR 150 DPI ordered rendering and cancellation leave no partial files', async () => {
+  const doc = syntheticPdf([
+    { media: [0, 0, 595, 842], content: 'BT /F1 24 Tf 50 750 Td (Page One) Tj ET' },
+    { media: [0, 0, 595, 842], content: 'BT /F1 24 Tf 50 750 Td (Page Two) Tj ET' },
+    { media: [0, 0, 595, 842], content: 'BT /F1 24 Tf 50 750 Td (Page Three) Tj ET' },
+  ])
+  const outputs = []
+  for (let page = 1; page <= 3; page++) {
+    outputs.push(png(await api.renderPdfPage(doc, page, { dpi: 150 }), 1240, 1755))
+  }
+  assert.notEqual(outputs[0].compare(outputs[1]), 0)
+  assert.notEqual(outputs[1].compare(outputs[2]), 0)
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-render-cancel-'))
+  try {
+    const input = path.join(dir, 'in.pdf'), out = path.join(dir, 'out.png')
+    await fs.writeFile(input, doc)
+    const pre = new AbortController(); pre.abort()
+    await assert.rejects(api.renderPdfPageFile(input, 1, out, { dpi: 150, signal: pre.signal }), code('CANCELLED'))
+    const live = new AbortController()
+    const pending = api.renderPdfPageFile(input, 1, out, { dpi: 150, signal: live.signal })
+    setTimeout(() => live.abort(), 5)
+    await assert.rejects(pending, code('CANCELLED'))
+    assert.deepEqual(await fs.readdir(dir), ['in.pdf'])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('DOCX SVG 4096 side, 16M pixel cap, alpha and xlink security', async () => {
+  const limits = { maxWidth: 4096, maxHeight: 4096, maxPixels: 16_000_000 }
+  const ok = '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="10" height="10" fill="blue" fill-opacity="0.5"/></svg>'
+  png(await api.renderSvgToPng(ok, limits), 4000, 4000)
+  await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="4096" height="4096"/>', limits), code('RENDER'))
+  await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" width="4097" height="10"/>', limits), code('RENDER'))
+  await assert.rejects(api.renderSvgToPng('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="file:///etc/passwd"/></svg>', limits), code('UNSUPPORTED'))
 })
