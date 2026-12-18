@@ -197,9 +197,12 @@ publication. Both upstream-sync success and dirty-worktree refusal were exercise
     (`ubuntu-24.04-arm`) in pinned `rust:1.99.0-bookworm` (glibc `<= 2.36`), bundles
     licenses via `cargo-about 0.9.0`, packs all 3 `0.2.0` tarballs with `SHA256SUMS` and
     `SOURCE_SHA`, and runs `scripts/test-package.sh` offline (`--network none`) in pinned
-    `node:24.22.3-bookworm-slim` (no `cargo`, `gs`, or `mutool`) on both native x64 and
-    native arm64. Native CI status is **pending** until the GitHub Actions jobs actually
-    pass on the PR head.
+    `node:24.22.3-bookworm-slim` (no `cargo`, `gs`, `mutool`, or `git`) on both native
+    x64 and native arm64. `scripts/test-package.sh` runs all runtime integration suites
+    (`tests/compression.test.js`, `tests/pages.test.js`, `tests/render.test.js`) and
+    excludes dev-only `tests/rust-file-lines.test.js` (source governance test requiring
+    `git`, which remains enforced in full `npm run check`). Native CI status is
+    **pending** until the GitHub Actions jobs actually pass on the PR head.
 - **Rollback / fallback**: No npm publication or AI Platform deployment is performed by
   this PR. Existing AI Platform consumers retain pinned MuPDF WASM and registry
   `@lkyhfx/pdfcraft-node@0.1.0` until Dot verifies the CI artifacts, publishes the
