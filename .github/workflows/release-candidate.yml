@@ -85,9 +85,10 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo --version
           npm --version
-          cargo install cargo-about --version 0.9.0 --locked --root "$RUNNER_TEMP/pdfcraft-tools"
+          cargo install cargo-about --version 0.9.0 --locked --features cli --root "$RUNNER_TEMP/pdfcraft-tools"
           export PATH="$RUNNER_TEMP/pdfcraft-tools/bin:$PATH"
-          test "$(cargo about --version)" = 'cargo-about 0.9.0'
+          test -x "$RUNNER_TEMP/pdfcraft-tools/bin/cargo-about"
+          cargo about --version | grep -F '0.9.0'
           bash scripts/package-native.sh
           (cd npm-dist; test "$(find . -maxdepth 1 -name '*.tgz' | wc -l)" = 3; sha256sum -- *.tgz > SHA256SUMS)
           printf '%s\n' "$CANDIDATE_SHA" > npm-dist/SOURCE_SHA
