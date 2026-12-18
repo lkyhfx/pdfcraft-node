@@ -380,7 +380,7 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
   await fs.mkdir(outDir)
   await fs.writeFile(path.join(outDir, 'foreign.txt'), 'keep')
 
-  const makeLargeOcg = async (filePath, ocProp, ocgDict) => {
+  const makeOcg = async (filePath, ocProp, ocgDict, large) => {
     const c = '0 0 0 rg 10 10 10 10 re f\n/OC /LayerA BDC 30 30 50 50 re f EMC'
     const objs = [
       `<< /Type /Catalog /Pages 2 0 R /OCProperties ${ocProp} >>`,
@@ -397,6 +397,10 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
     }
     const x = Buffer.byteLength(s)
     const tail = offset => Buffer.from(`xref\n0 ${off.length}\n0000000000 65535 f \n${off.slice(1).map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Root 1 0 R /Size ${off.length} >>\nstartxref\n${offset}\n%%EOF\n`)
+    if (!large) {
+      await fs.writeFile(filePath, Buffer.concat([Buffer.from(s), tail(x)]), { mode: 0o600 })
+      return
+    }
     const gap = 515 * 1024 * 1024
     const fh = await fs.open(filePath, 'w', 0o600)
     try {
@@ -410,34 +414,40 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
   }
 
   try {
-    const okPdf = path.join(dir, 'large-ocg-ok.pdf')
-    await makeLargeOcg(
-      okPdf,
-      '<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R] /Order [5 0 R] >> >>',
-      '<< /Type /OCG /Name (Optional Draft Layer) >>',
-    )
-    const extracted = await api.extractPdfRangesFile(okPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true })
-    assert.equal(extracted.length, 1)
-    assert.equal((await api.getPdfInfoFile(extracted[0].path)).pageCount, 1)
-    const outBytes = await fs.readFile(extracted[0].path)
-    assert.ok(outBytes.includes(Buffer.from('/OCProperties')))
-    assert.ok(outBytes.includes(Buffer.from('/OFF')))
-    const png = await api.renderPdfPage(outBytes, 1, { dpi: 72 })
-    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
-    await fs.rm(extracted[0].path)
-    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    for (const [label, large] of [['small', false], ['large', true]]) {
+      const okPdf = path.join(dir, `${label}-ocg-ok.pdf`)
+      await makeOcg(
+        okPdf,
+        '<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R] /Order [5 0 R] >> >>',
+        '<< /Type /OCG /Name (Optional Draft Layer) >>',
+        large,
+      )
+      const extracted = await api.extractPdfRangesFile(okPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true })
+      assert.equal(extracted.length, 1)
+      assert.equal((await api.getPdfInfoFile(extracted[0].path)).pageCount, 1)
+      const outBytes = await fs.readFile(extracted[0].path)
+      assert.ok(outBytes.includes(Buffer.from('/OCProperties')))
+      assert.ok(outBytes.includes(Buffer.from('/OFF')))
+      const png = await api.renderPdfPage(outBytes, 1, { dpi: 72 })
+      assert.equal(png.readUInt32BE(16), 100)
+      assert.equal(png.readUInt32BE(20), 100)
+      await fs.rm(extracted[0].path)
+      assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    }
 
-    const badAs = path.join(dir, 'large-ocg-as.pdf')
-    await makeLargeOcg(
-      badAs,
-      '<< /OCGs [5 0 R] /D << /BaseState /ON /AS [<< /Event /View >>] >> >>',
-      '<< /Type /OCG /Name (Optional Draft Layer) >>',
-    )
-    await assert.rejects(
-      api.extractPdfRangesFile(badAs, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true }),
-      code('UNSUPPORTED'),
-    )
-    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    for (const [label, ocProp, large] of [
+      ['as-large', '<< /OCGs [5 0 R] /D << /BaseState /ON /AS [<< /Event /View >>] >> >>', true],
+      ['base-off-large', '<< /OCGs [5 0 R] /D << /BaseState /OFF /ON [5 0 R] >> >>', true],
+      ['base-unchanged-small', '<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>', false],
+    ]) {
+      const badPdf = path.join(dir, `ocg-bad-${label}.pdf`)
+      await makeOcg(badPdf, ocProp, '<< /Type /OCG /Name (Optional Draft Layer) >>', large)
+      await assert.rejects(
+        api.extractPdfRangesFile(badPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true }),
+        code('UNSUPPORTED'),
+      )
+      assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+    }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

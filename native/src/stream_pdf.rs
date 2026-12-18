@@ -447,11 +447,7 @@ fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
     for (k, v) in d.iter() {
         match k.as_slice() {
             b"Name" | b"Creator" | b"Order" => {}
-            b"BaseState"
-                if matches!(
-                    pdf.resolve(v)?.as_name(),
-                    Some(b"ON" | b"OFF" | b"Unchanged")
-                ) => {}
+            b"BaseState" if pdf.resolve(v)?.as_name() == Some(b"ON") => {}
             b"ON" | b"OFF" => validate_ocg_ref_list(pdf, v)?,
             b"ListMode" if pdf.resolve(v)?.as_name() == Some(b"AllPages") => {}
             _ => return Err(err("UNSUPPORTED", "unsupported OCProperties /D entry")),

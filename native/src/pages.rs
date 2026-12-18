@@ -100,6 +100,11 @@ fn batch(
     manifest.push(json!({ "index": i, "start": start, "end": end, "pageCount": end - start + 1, "bytes": bytes.len() }));
     Ok(())
 }
+fn has_oc_properties(doc: &Document) -> bool {
+    doc.root()
+        .and_then(|r| doc.get(r).as_dict().map(|d| d.contains(b"OCProperties")))
+        .unwrap_or(false)
+}
 fn has_attachments(doc: &Document) -> bool {
     !org::attachment_keys(doc).is_empty()
         || doc
@@ -253,6 +258,9 @@ pub(crate) fn run(r: &Request) -> Result<String> {
         );
     }
     editable(&doc)?;
+    if r.op == "batches" && has_oc_properties(&doc) {
+        return run_batches(r, &mut StreamPdf::open(&r.inputs[0], r.max_input_bytes)?);
+    }
     if r.op == "split" || r.op == "batches" {
         return split_ranges(r, &doc, n);
     }

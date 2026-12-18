@@ -1,34 +1,44 @@
 {
-  "timestamp": "2026-12-18T12:12:59.519Z",
+  "timestamp": "2026-12-18T12:18:49.871Z",
   "node": "v24.22.3",
   "arch": "x64",
+  "smallInputBytes": 693,
   "largeInputBytes": 540017339,
-  "nativeInfoPageCount": 1,
-  "optInExtractMs": 62,
-  "nativeOutputBytes": 676,
-  "nativeOutputPageCount": 1,
-  "mupdfSourceRender": {
+  "sourceRender": {
     "pages": 1,
     "width": 100,
     "height": 100,
-    "darkPixels": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
     "hasCatalogOCProperties": true
   },
   "mupdfLegacyExtractRender": {
     "pages": 1,
     "width": 100,
     "height": 100,
-    "darkPixels": 2600,
+    "totalDark": 2600,
+    "onRegionDark": 100,
+    "offRegionDark": 2500,
     "hasCatalogOCProperties": false
   },
-  "mupdfNativeExtractRender": {
+  "nativeSmallExtractRender": {
     "pages": 1,
     "width": 100,
     "height": 100,
-    "darkPixels": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
     "hasCatalogOCProperties": true
   },
-  "ocgLayerFidelityExactMatch": true,
-  "foreignPreserved": true,
-  "sourceIntact": true
+  "nativeLargeExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "totalDark": 100,
+    "onRegionDark": 100,
+    "offRegionDark": 0,
+    "hasCatalogOCProperties": true
+  },
+  "foreignPreserved": true
 }
