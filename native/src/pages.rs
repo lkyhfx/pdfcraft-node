@@ -1,7 +1,9 @@
 use crate::{
-    MAX_FILE_OUTPUTS, MAX_PAGES, PageRange, Request,
+    MAX_FILE_OUTPUTS, MAX_INPUT, MAX_PAGES, PageRange, Request,
     document::{count, load, output, save, writable},
     err, invalid,
+    stream_extract::run_batches,
+    stream_pdf::StreamPdf,
 };
 use napi::Result;
 use pdfcraft_cos::Document;
@@ -216,9 +218,33 @@ fn validate_inputs(r: &Request) -> Result<()> {
     }
     Ok(())
 }
+fn try_stream_op(r: &Request) -> Result<Option<String>> {
+    if r.op != "info" && r.op != "batches" {
+        return Ok(None);
+    }
+    let file_len = std::fs::metadata(&r.inputs[0]).map_err(crate::io)?.len();
+    if file_len <= MAX_INPUT as u64 {
+        return Ok(None);
+    }
+    let mut pdf = StreamPdf::open(&r.inputs[0], r.max_input_bytes)?;
+    if r.op == "info" {
+        return Ok(Some(
+            json!({
+                "pageCount": pdf.page_count(),
+                "version": pdf.version(),
+                "pages": pdf.page_geometry()?
+            })
+            .to_string(),
+        ));
+    }
+    Ok(Some(run_batches(r, &mut pdf)?))
+}
 pub(crate) fn run(r: &Request) -> Result<String> {
     validate_inputs(r)?;
-    let mut doc = load(&r.inputs[0], r.max_input_bytes)?;
+    if let Some(res) = try_stream_op(r)? {
+        return Ok(res);
+    }
+    let mut doc = load(&r.inputs[0], r.max_input_bytes.min(MAX_INPUT))?;
     let n = count(&doc)?;
     if r.op == "info" {
         return Ok(

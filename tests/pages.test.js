@@ -240,3 +240,54 @@ test('aborting immediately after first multi-file rename rolls back all outputs 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('1 GiB pipeline bounds, low-memory batch bisection, oversize single page and foreign file preservation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-pipeline-'))
+  try {
+    const input = path.join(dir, 'input.pdf')
+    const outDir = path.join(dir, 'out')
+    await fs.mkdir(outDir)
+    await fs.writeFile(input, pdf())
+    await fs.writeFile(path.join(outDir, 'foreign.txt'), 'keep')
+
+    const gib = 1024 * 1024 * 1024
+    // Pipeline file APIs accept up to 1 GiB; > 1 GiB is rejected.
+    assert.equal((await api.getPdfInfoFile(input, { maxInputBytes: gib })).pageCount, 3)
+    await assert.rejects(api.getPdfInfoFile(input, { maxInputBytes: gib + 1 }), code('INVALID_ARGUMENT'))
+    await assert.rejects(api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], { maxInputBytes: gib + 1 }), code('INVALID_ARGUMENT'))
+    await assert.rejects(api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], { maxOutputBytes: gib + 1 }), code('INVALID_ARGUMENT'))
+
+    // Buffer APIs keep 512 MiB input / 256 MiB output caps.
+    await assert.rejects(api.getPdfInfo(pdf(), { maxInputBytes: 512 * 1024 * 1024 + 1 }), code('INVALID_ARGUMENT'))
+
+    // Streaming batch extraction with bisection and exact page order/metadata.
+    const single = await api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 1 }], { maxInputBytes: gib, maxOutputBytes: gib })
+    assert.equal(single.length, 1)
+    const singleSize = single[0].bytes
+    await fs.rm(single[0].path)
+
+    const batches = await api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], {
+      maxInputBytes: gib,
+      maxOutputBytes: gib,
+      maxBatchBytes: singleSize + 512,
+      maxRangePages: 128,
+    })
+    assert.deepEqual(batches.map(b => [b.start, b.end, b.pageCount]), [[1, 1, 1], [2, 2, 1], [3, 3, 1]])
+    for (let i = 0; i < batches.length; i++) {
+      const info = await api.getPdfInfoFile(batches[i].path)
+      assert.equal(info.pageCount, 1)
+      assert.equal(info.pages[0].width, 200 + i * 100)
+      assert.equal((await fs.stat(batches[i].path)).size, batches[i].bytes)
+      await fs.rm(batches[i].path)
+    }
+
+    // Oversize single page fails stably and leaves foreign files untouched.
+    await assert.rejects(
+      api.extractPdfRangesFile(input, outDir, [{ start: 1, end: 3 }], { maxBatchBytes: singleSize - 1 }),
+      code('OUTPUT_TOO_LARGE'),
+    )
+    assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

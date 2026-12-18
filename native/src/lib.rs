@@ -2,6 +2,9 @@ mod compression;
 mod document;
 mod pages;
 mod render;
+mod stream_extract;
+mod stream_pdf;
+mod stream_xref;
 use napi::{Env, Error, Result, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde::Deserialize;
@@ -20,8 +23,10 @@ pub(crate) fn io(e: std::io::Error) -> Error {
     err("IO", e)
 }
 pub(crate) const MAX_INPUT: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_PIPELINE_INPUT: usize = 1024 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_FILE_OUTPUT: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_PIPELINE_OUTPUT: usize = 1024 * 1024 * 1024;
 pub(crate) const MAX_FILE_OUTPUTS: usize = 1000;
 pub(crate) const MAX_PAGES: usize = 10_000;
 #[derive(Deserialize)]
@@ -77,10 +82,20 @@ impl Task for Job {
         catch_unwind(AssertUnwindSafe(|| {
             let r: Request =
                 serde_json::from_str(&self.0).map_err(|e| err("INVALID_ARGUMENT", e))?;
+            let max_in = if matches!(r.op.as_str(), "info" | "batches") {
+                MAX_PIPELINE_INPUT
+            } else {
+                MAX_INPUT
+            };
+            let max_out = if r.op == "batches" {
+                MAX_PIPELINE_OUTPUT
+            } else {
+                MAX_FILE_OUTPUT
+            };
             if r.max_input_bytes == 0
-                || r.max_input_bytes > MAX_INPUT
+                || r.max_input_bytes > max_in
                 || r.max_output_bytes == 0
-                || r.max_output_bytes > MAX_FILE_OUTPUT
+                || r.max_output_bytes > max_out
                 || r.inputs.len() > 128
                 || r.outputs.len() > MAX_FILE_OUTPUTS
             {
@@ -120,5 +135,7 @@ pub fn execute(request: String) -> Result<AsyncTask<Job>> {
     Ok(AsyncTask::new(Job(request)))
 }
 
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;

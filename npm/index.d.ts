@@ -54,7 +54,15 @@ export interface SplitFileOptions extends FileOperationOptions {
   /** Default and maximum 1000. */
   maxOutputs?: number;
 }
+export interface PipelineInfoOptions extends OperationOptions {
+  /** Default and hard cap: 1 GiB (low-memory file reader). */
+  maxInputBytes?: number;
+}
 export interface BatchExtractOptions extends FileOperationOptions {
+  /** Default and hard cap: 1 GiB (low-memory file reader). */
+  maxInputBytes?: number;
+  /** Default 256 MiB; hard cap 1 GiB (aggregate across extracted batches). */
+  maxOutputBytes?: number;
   maxBatchBytes?: number;
   /** Default and maximum 128. */
   maxRangePages?: number;
@@ -63,7 +71,7 @@ export interface BatchExtractOptions extends FileOperationOptions {
 }
 export interface ExtractedPdfFile { path: string; start: number; end: number; pageCount: number; bytes: number }
 export function getPdfInfo(input: Buffer | Uint8Array, options?: OperationOptions): Promise<PdfInfo>;
-export function getPdfInfoFile(path: string, options?: OperationOptions): Promise<PdfInfo>;
+export function getPdfInfoFile(path: string, options?: PipelineInfoOptions): Promise<PdfInfo>;
 export function mergePdfs(inputs: (Buffer | Uint8Array)[], options?: OperationOptions): Promise<Buffer>;
 export function mergePdfFiles(paths: string[], outputPath: string, options?: FileOperationOptions): Promise<void>;
 /** Preserves supplied order and duplicates. */
