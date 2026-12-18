@@ -1,8 +1,8 @@
 use crate::{
     MAX_PAGES, err, invalid, io,
     stream_xref::{
-        XrefLoc, check_catalog_preserved, check_obj_guards, find_bytes, parse_objstm,
-        parse_xref_section, read_at, rfind_bytes,
+        XrefLoc, check_catalog_preserved, check_obj_guards, intersect_rect, parse_header_version,
+        parse_objstm, parse_rect, parse_startxref, parse_xref_section, read_at,
     },
 };
 use napi::Result;
@@ -53,50 +53,6 @@ pub(crate) struct StreamPdf {
     entries: HashMap<u32, XrefLoc>,
     objstm_cache: Vec<(u32, Vec<Object>)>,
     pub pages: Vec<PageEntry>,
-}
-
-fn parse_header_version(file: &mut File) -> Result<String> {
-    let head = read_at(file, 0, 1024)?;
-    let pos = find_bytes(&head, b"%PDF-").ok_or_else(|| invalid("PDF requires repair"))?;
-    let end = (pos + 8).min(head.len());
-    Ok(String::from_utf8_lossy(&head[pos + 5..end])
-        .trim()
-        .to_string())
-}
-
-fn parse_startxref(file: &mut File, file_len: u64) -> Result<u64> {
-    let start = file_len.saturating_sub(4096);
-    let tail = read_at(file, start, (file_len - start) as usize)?;
-    let pos = rfind_bytes(&tail, b"startxref").ok_or_else(|| invalid("missing startxref"))?;
-    let rest = String::from_utf8_lossy(&tail[pos + 9..]);
-    let token = rest
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| invalid("missing startxref offset"))?;
-    token
-        .parse::<u64>()
-        .map_err(|_| invalid("invalid startxref offset"))
-}
-
-fn parse_rect(obj: &Object) -> Option<[f64; 4]> {
-    let arr = obj.as_array()?;
-    if arr.len() != 4 {
-        return None;
-    }
-    Some([
-        arr[0].as_f64()?,
-        arr[1].as_f64()?,
-        arr[2].as_f64()?,
-        arr[3].as_f64()?,
-    ])
-}
-
-fn intersect_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
-    let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
-    let (bx0, bx1) = (b[0].min(b[2]), b[0].max(b[2]));
-    let (by0, by1) = (b[1].min(b[3]), b[1].max(b[3]));
-    [ax0.max(bx0), ay0.max(by0), ax1.min(bx1), ay1.min(by1)]
 }
 
 impl StreamPdf {
@@ -421,37 +377,74 @@ impl StreamPdf {
     }
 }
 
-fn validate_ocg_ref_list(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
+fn validate_ocg_catalog_list(pdf: &mut StreamPdf, obj: &Object) -> Result<HashSet<u32>> {
     let Object::Array(items) = pdf.resolve(obj)? else {
-        return Err(err("UNSUPPORTED", "unsupported OCProperties list"));
+        return Err(err("UNSUPPORTED", "unsupported OCProperties /OCGs"));
     };
+    let mut reg = HashSet::new();
     for item in items {
         let Some(r) = item.as_ref() else {
             return Err(err("UNSUPPORTED", "OCG entry must be an indirect ref"));
         };
+        if !reg.insert(r.num) {
+            return Err(err("UNSUPPORTED", "duplicate OCG ref in /OCGs"));
+        }
         let d = pdf.read_dict(r.num)?;
-        let ok = d
-            .iter()
-            .all(|(k, _)| matches!(k.as_slice(), b"Type" | b"Name"));
+        let ok = d.iter().all(|(k, v)| match k.as_slice() {
+            b"Type" => v.as_name() == Some(b"OCG"),
+            b"Name" => matches!(v, Object::String(_)),
+            _ => false,
+        });
         if d.name(b"Type") != Some(b"OCG") || !ok {
             return Err(err("UNSUPPORTED", "unsupported OCG dictionary"));
         }
     }
-    Ok(())
+    Ok(reg)
 }
 
-fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
+fn validate_oc_state_list(
+    pdf: &mut StreamPdf,
+    obj: &Object,
+    reg: &HashSet<u32>,
+) -> Result<HashSet<u32>> {
+    let Object::Array(items) = pdf.resolve(obj)? else {
+        return Err(err("UNSUPPORTED", "unsupported OCProperties state list"));
+    };
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(r) = item.as_ref() else {
+            return Err(err(
+                "UNSUPPORTED",
+                "OCG state entry must be an indirect ref",
+            ));
+        };
+        if !reg.contains(&r.num) || !seen.insert(r.num) {
+            return Err(err("UNSUPPORTED", "unregistered or duplicate OCG ref"));
+        }
+    }
+    Ok(seen)
+}
+
+fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object, reg: &HashSet<u32>) -> Result<()> {
     let Object::Dict(d) = pdf.resolve(obj)? else {
         return Err(err("UNSUPPORTED", "OCProperties /D must be a dictionary"));
     };
+    let (mut on_set, mut off_set) = (HashSet::new(), HashSet::new());
     for (k, v) in d.iter() {
         match k.as_slice() {
-            b"Name" | b"Creator" | b"Order" => {}
+            b"Name" | b"Creator" if matches!(pdf.resolve(v)?, Object::String(_)) => {}
+            b"Order" => {
+                validate_oc_state_list(pdf, v, reg)?;
+            }
             b"BaseState" if pdf.resolve(v)?.as_name() == Some(b"ON") => {}
-            b"ON" | b"OFF" => validate_ocg_ref_list(pdf, v)?,
+            b"ON" => on_set = validate_oc_state_list(pdf, v, reg)?,
+            b"OFF" => off_set = validate_oc_state_list(pdf, v, reg)?,
             b"ListMode" if pdf.resolve(v)?.as_name() == Some(b"AllPages") => {}
             _ => return Err(err("UNSUPPORTED", "unsupported OCProperties /D entry")),
         }
+    }
+    if on_set.intersection(&off_set).next().is_some() {
+        return Err(err("UNSUPPORTED", "conflicting OCG in /ON and /OFF"));
     }
     Ok(())
 }
@@ -460,16 +453,19 @@ fn validate_oc_properties(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
     let Object::Dict(oc) = pdf.resolve(obj)? else {
         return Err(err("UNSUPPORTED", "OCProperties must be a dictionary"));
     };
+    let ocgs = oc
+        .get(b"OCGs")
+        .ok_or_else(|| err("UNSUPPORTED", "OCProperties requires /OCGs"))?;
+    let d = oc
+        .get(b"D")
+        .ok_or_else(|| err("UNSUPPORTED", "OCProperties requires /D"))?;
+    let reg = validate_ocg_catalog_list(pdf, ocgs)?;
     for (k, v) in oc.iter() {
         match k.as_slice() {
-            b"OCGs" => validate_ocg_ref_list(pdf, v)?,
-            b"D" => validate_oc_default(pdf, v)?,
+            b"OCGs" | b"D" => {}
             b"Configs" if matches!(pdf.resolve(v)?, Object::Array(a) if a.is_empty()) => {}
             _ => return Err(err("UNSUPPORTED", "unsupported OCProperties entry")),
         }
     }
-    if !oc.contains(b"OCGs") || !oc.contains(b"D") {
-        return Err(err("UNSUPPORTED", "OCProperties requires /OCGs and /D"));
-    }
-    Ok(())
+    validate_oc_default(pdf, d, &reg)
 }

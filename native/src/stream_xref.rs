@@ -324,6 +324,50 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict, page_content_only: bool) -
     Ok(())
 }
 
+pub(crate) fn parse_header_version(file: &mut File) -> Result<String> {
+    let head = read_at(file, 0, 1024)?;
+    let pos = find_bytes(&head, b"%PDF-").ok_or_else(|| invalid("PDF requires repair"))?;
+    let end = (pos + 8).min(head.len());
+    Ok(String::from_utf8_lossy(&head[pos + 5..end])
+        .trim()
+        .to_string())
+}
+
+pub(crate) fn parse_startxref(file: &mut File, file_len: u64) -> Result<u64> {
+    let start = file_len.saturating_sub(4096);
+    let tail = read_at(file, start, (file_len - start) as usize)?;
+    let pos = rfind_bytes(&tail, b"startxref").ok_or_else(|| invalid("missing startxref"))?;
+    let rest = String::from_utf8_lossy(&tail[pos + 9..]);
+    let token = rest
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| invalid("missing startxref offset"))?;
+    token
+        .parse::<u64>()
+        .map_err(|_| invalid("invalid startxref offset"))
+}
+
+pub(crate) fn parse_rect(obj: &Object) -> Option<[f64; 4]> {
+    let arr = obj.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    Some([
+        arr[0].as_f64()?,
+        arr[1].as_f64()?,
+        arr[2].as_f64()?,
+        arr[3].as_f64()?,
+    ])
+}
+
+pub(crate) fn intersect_rect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
+    let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
+    let (bx0, bx1) = (b[0].min(b[2]), b[0].max(b[2]));
+    let (by0, by1) = (b[1].min(b[3]), b[1].max(b[3]));
+    [ax0.max(bx0), ay0.max(by0), ax1.min(bx1), ay1.min(by1)]
+}
+
 pub(crate) fn check_obj_guards(root: &Object) -> Result<()> {
     let mut pending = vec![(root, 0usize)];
     while let Some((o, depth)) = pending.pop() {

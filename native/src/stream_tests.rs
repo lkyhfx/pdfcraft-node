@@ -391,7 +391,13 @@ fn stream_pdf_preserves_supported_oc_properties_and_rejects_unsupported_oc() {
             && out_txt.contains("/OFF")
             && out_txt.contains("/Type /OCG")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
+#[test]
+fn stream_pdf_rejects_invalid_oc_properties() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-stream-ocg-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
     for (name, oc_prop, ocg_dict) in [
         (
             "as",
@@ -411,6 +417,31 @@ fn stream_pdf_preserves_supported_oc_properties_and_rejects_unsupported_oc() {
         (
             "base-unchanged",
             "<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "unregistered-off",
+            "<< /OCGs [] /D << /BaseState /ON /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "dup-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /OFF [5 0 R 5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "conflict-on-off",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /ON [5 0 R] /OFF [5 0 R] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "bad-order",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /Order [(Group) [5 0 R]] >> >>",
+            "<< /Type /OCG /Name (Draft) >>",
+        ),
+        (
+            "bad-name",
+            "<< /OCGs [5 0 R] /D << /BaseState /ON /Name /NotAString >> >>",
             "<< /Type /OCG /Name (Draft) >>",
         ),
     ] {

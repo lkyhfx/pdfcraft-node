@@ -413,8 +413,52 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
     }
   }
 
+  const decodePngDarkRegions = (buf) => {
+    const zlib = require('node:zlib')
+    let pos = 8, w = 0, h = 0, ct = 0
+    const idats = []
+    while (pos < buf.length) {
+      const len = buf.readUInt32BE(pos), type = buf.subarray(pos + 4, pos + 8).toString()
+      const data = buf.subarray(pos + 8, pos + 8 + len)
+      if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); ct = data[9] }
+      else if (type === 'IDAT') idats.push(data)
+      pos += 12 + len
+    }
+    const bpp = ct === 6 ? 4 : ct === 2 ? 3 : 1
+    const raw = zlib.inflateSync(Buffer.concat(idats))
+    const stride = w * bpp, out = Buffer.alloc(h * stride)
+    for (let y = 0; y < h; y++) {
+      const f = raw[y * (stride + 1)]
+      for (let i = 0; i < stride; i++) {
+        const x = raw[y * (stride + 1) + 1 + i]
+        const a = i >= bpp ? out[y * stride + i - bpp] : 0
+        const b = y > 0 ? out[(y - 1) * stride + i] : 0
+        const c = (y > 0 && i >= bpp) ? out[(y - 1) * stride + i - bpp] : 0
+        let v = x
+        if (f === 1) v = (x + a) & 255
+        else if (f === 2) v = (x + b) & 255
+        else if (f === 3) v = (x + ((a + b) >> 1)) & 255
+        else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255 }
+        out[y * stride + i] = v
+      }
+    }
+    let onDark = 0, offDark = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (out[(y * w + x) * bpp] < 100) {
+        if (x >= 10 && x < 20 && y >= 80 && y < 90) onDark++
+        if (x >= 30 && x < 80 && y >= 20 && y < 70) offDark++
+      }
+    }
+    return { onDark, offDark }
+  }
+
   try {
-    for (const [label, large] of [['small', false], ['large', true]]) {
+    for (const [label, large, opts] of [
+      ['small-default', false, {}],
+      ['small-pco', false, { pageContentOnly: true }],
+      ['large-default', true, {}],
+      ['large-pco', true, { pageContentOnly: true }],
+    ]) {
       const okPdf = path.join(dir, `${label}-ocg-ok.pdf`)
       await makeOcg(
         okPdf,
@@ -422,15 +466,14 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
         '<< /Type /OCG /Name (Optional Draft Layer) >>',
         large,
       )
-      const extracted = await api.extractPdfRangesFile(okPdf, outDir, [{ start: 1, end: 1 }], { pageContentOnly: true })
+      const extracted = await api.extractPdfRangesFile(okPdf, outDir, [{ start: 1, end: 1 }], opts)
       assert.equal(extracted.length, 1)
       assert.equal((await api.getPdfInfoFile(extracted[0].path)).pageCount, 1)
       const outBytes = await fs.readFile(extracted[0].path)
       assert.ok(outBytes.includes(Buffer.from('/OCProperties')))
       assert.ok(outBytes.includes(Buffer.from('/OFF')))
       const png = await api.renderPdfPage(outBytes, 1, { dpi: 72 })
-      assert.equal(png.readUInt32BE(16), 100)
-      assert.equal(png.readUInt32BE(20), 100)
+      assert.deepEqual(decodePngDarkRegions(png), { onDark: 100, offDark: 0 })
       await fs.rm(extracted[0].path)
       assert.deepEqual(await fs.readdir(outDir), ['foreign.txt'])
     }
@@ -439,6 +482,8 @@ test('streaming extractPdfRangesFile preserves supported /OCProperties ON/OFF an
       ['as-large', '<< /OCGs [5 0 R] /D << /BaseState /ON /AS [<< /Event /View >>] >> >>', true],
       ['base-off-large', '<< /OCGs [5 0 R] /D << /BaseState /OFF /ON [5 0 R] >> >>', true],
       ['base-unchanged-small', '<< /OCGs [5 0 R] /D << /BaseState /Unchanged /OFF [5 0 R] >> >>', false],
+      ['unregistered-off-large', '<< /OCGs [] /D << /BaseState /ON /OFF [5 0 R] >> >>', true],
+      ['conflict-on-off-small', '<< /OCGs [5 0 R] /D << /BaseState /ON /ON [5 0 R] /OFF [5 0 R] >> >>', false],
     ]) {
       const badPdf = path.join(dir, `ocg-bad-${label}.pdf`)
       await makeOcg(badPdf, ocProp, '<< /Type /OCG /Name (Optional Draft Layer) >>', large)
