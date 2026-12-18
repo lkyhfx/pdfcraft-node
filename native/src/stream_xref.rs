@@ -287,7 +287,7 @@ pub(crate) fn parse_objstm(dict: &Dict, raw: Vec<u8>) -> Result<Vec<Object>> {
     Ok(objs)
 }
 
-pub(crate) fn check_catalog_preserved(catalog: &Dict) -> Result<()> {
+pub(crate) fn check_catalog_preserved(catalog: &Dict, page_content_only: bool) -> Result<()> {
     if catalog.contains(b"StructTreeRoot") || catalog.contains(b"Threads") {
         return Err(err(
             "UNSUPPORTED",
@@ -300,7 +300,7 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict) -> Result<()> {
             "streaming page extraction cannot preserve AcroForm fields",
         ));
     }
-    if catalog.contains(b"Outlines") {
+    if !page_content_only && catalog.contains(b"Outlines") {
         return Err(err(
             "UNSUPPORTED",
             "streaming page extraction cannot preserve bookmarks",
@@ -311,9 +311,11 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict) -> Result<()> {
         || catalog.contains(b"Dests")
         || catalog.contains(b"OutputIntents")
         || catalog.contains(b"OCProperties")
-        || catalog.contains(b"Metadata")
+        || (!page_content_only && catalog.contains(b"Metadata"))
         || catalog.contains(b"Perms")
         || catalog.contains(b"Collection")
+        || catalog.contains(b"OpenAction")
+        || catalog.contains(b"AA")
     {
         return Err(err(
             "UNSUPPORTED",

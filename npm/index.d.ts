@@ -68,6 +68,8 @@ export interface BatchExtractOptions extends FileOperationOptions {
   maxRangePages?: number;
   /** Default 128, maximum 1000. */
   maxOutputs?: number;
+  /** When true, streaming range extraction may omit non-visual document-level /Metadata and /Outlines. Default false. */
+  pageContentOnly?: boolean;
 }
 export interface ExtractedPdfFile { path: string; start: number; end: number; pageCount: number; bytes: number }
 export function getPdfInfo(input: Buffer | Uint8Array, options?: OperationOptions): Promise<PdfInfo>;

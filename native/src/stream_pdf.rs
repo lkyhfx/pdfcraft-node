@@ -411,10 +411,10 @@ impl StreamPdf {
             .collect()
     }
 
-    pub(crate) fn check_editable(&mut self, _strict_metadata: bool) -> Result<()> {
+    pub(crate) fn check_editable(&mut self, page_content_only: bool) -> Result<()> {
         let catalog = self.read_dict(self.root.num)?;
         check_obj_guards(&Object::Dict(catalog.clone()))?;
-        check_catalog_preserved(&catalog)
+        check_catalog_preserved(&catalog, page_content_only)
     }
 }
 

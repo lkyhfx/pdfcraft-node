@@ -257,3 +257,80 @@ fn assert_type3_keeps_xobject(
     crate::stream_extract::run_batches(&req2, &mut t3pdf).unwrap();
     assert!(String::from_utf8_lossy(&std::fs::read(&out_t3).unwrap()).contains("/Im2"));
 }
+
+#[test]
+fn stream_pdf_page_content_only_allows_metadata_and_outlines_only() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-stream-pco-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 22 >>\nstream\nBT (PCO-Marker) Tj ET\nendstream\nendobj\n";
+    let mut raw = base.to_vec();
+    let xref = raw.len();
+    raw.extend_from_slice(
+        format!(
+            "xref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000205 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+
+    // /Metadata + /Outlines rejected by default, allowed with page_content_only=true.
+    let mut doc = Document::open(Arc::new(raw.clone())).unwrap();
+    let root = doc.root().unwrap();
+    let mut cat = doc.get(root).as_dict().unwrap().clone();
+    cat.set(b"Metadata".to_vec(), Object::Dict(Dict::new()));
+    cat.set(b"Outlines".to_vec(), Object::Dict(Dict::new()));
+    doc.set(root, Object::Dict(cat));
+    let meta_path = dir.join("meta-outlines.pdf");
+    std::fs::write(
+        &meta_path,
+        pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(),
+    )
+    .unwrap();
+    let mut mpdf =
+        crate::stream_pdf::StreamPdf::open(meta_path.to_str().unwrap(), MAX_INPUT).unwrap();
+    assert!(
+        mpdf.check_editable(false)
+            .unwrap_err()
+            .reason
+            .contains("ERR_PDFCRAFT_UNSUPPORTED")
+    );
+    let out_ok = dir.join("pco-ok.pdf");
+    let req: Request = serde_json::from_value(serde_json::json!({
+        "op": "batches", "inputs": [meta_path], "outputs": [out_ok],
+        "maxInputBytes": MAX_INPUT, "maxOutputBytes": 50_000,
+        "ranges": [{"start": 1, "end": 1}], "pageContentOnly": true
+    }))
+    .unwrap();
+    crate::stream_extract::run_batches(&req, &mut mpdf).unwrap();
+    assert!(String::from_utf8_lossy(&std::fs::read(&out_ok).unwrap()).contains("PCO-Marker"));
+
+    // Page-affecting / unsupported catalog entries remain rejected even with page_content_only=true.
+    for key in [
+        b"AcroForm".as_slice(),
+        b"OCProperties",
+        b"OutputIntents",
+        b"OpenAction",
+        b"AA",
+        b"Perms",
+        b"StructTreeRoot",
+    ] {
+        let mut neg = Document::open(Arc::new(raw.clone())).unwrap();
+        let nroot = neg.root().unwrap();
+        let mut ncat = neg.get(nroot).as_dict().unwrap().clone();
+        ncat.set(key.to_vec(), Object::Dict(Dict::new()));
+        neg.set(nroot, Object::Dict(ncat));
+        let np = dir.join(format!("neg-{}.pdf", String::from_utf8_lossy(key)));
+        std::fs::write(
+            &np,
+            pdfcraft_cos::write_full(&neg, &SaveOptions::default()).unwrap(),
+        )
+        .unwrap();
+        let mut npdf = crate::stream_pdf::StreamPdf::open(np.to_str().unwrap(), MAX_INPUT).unwrap();
+        assert!(
+            npdf.check_editable(true)
+                .unwrap_err()
+                .reason
+                .contains("ERR_PDFCRAFT_UNSUPPORTED")
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

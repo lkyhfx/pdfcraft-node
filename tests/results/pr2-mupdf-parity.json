@@ -1,0 +1,59 @@
+{
+  "timestamp": "2026-12-18T11:28:53.256Z",
+  "node": "v24.22.3",
+  "arch": "x64",
+  "checks": {
+    "largeMetadata540MB": {
+      "inputBytes": 540017903,
+      "nativeCount": 1,
+      "defaultRejectCode": "ERR_PDFCRAFT_UNSUPPORTED",
+      "defaultOutputs": [
+        "foreign.txt"
+      ],
+      "optInExtractMs": 49,
+      "optInOutputBytes": 1031,
+      "optInPageCount": 1,
+      "mupdfSourceRender": {
+        "pages": 1,
+        "width": 100,
+        "height": 100,
+        "darkPixels": 3600
+      },
+      "mupdfNativeOutputRender": {
+        "pages": 1,
+        "width": 100,
+        "height": 100,
+        "darkPixels": 3600
+      },
+      "inkExactMatch": true
+    },
+    "chineseOcr150Dpi": {
+      "nativePngWidth": 1241,
+      "nativePngHeight": 1754,
+      "mupdfWidth": 1241,
+      "mupdfHeight": 1754
+    },
+    "pageOps": {
+      "selectPages": {
+        "native": 3,
+        "mupdf": 3
+      },
+      "removePages": {
+        "native": 2,
+        "mupdf": 2
+      },
+      "mergePdfs": {
+        "native": 5,
+        "mupdf": 5
+      }
+    },
+    "cancelAndForeignPreservation": {
+      "preAbortCode": "ERR_PDFCRAFT_CANCELLED",
+      "foreignFilesAfter": [
+        "foreign.txt"
+      ],
+      "foreignContent": "keep-me",
+      "sourceIntact": true
+    }
+  }
+}

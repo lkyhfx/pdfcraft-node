@@ -439,7 +439,7 @@ fn write_batch_bisect(
 }
 
 pub(crate) fn run_batches(r: &Request, pdf: &mut StreamPdf) -> Result<String> {
-    pdf.check_editable(r.strict_metadata)?;
+    pdf.check_editable(r.page_content_only)?;
     if r.ranges.is_empty() || r.ranges.len() > MAX_FILE_OUTPUTS {
         return Err(err("PAGE_RANGE", "provide 1..1000 ranges"));
     }

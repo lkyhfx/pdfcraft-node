@@ -54,6 +54,8 @@ pub(crate) struct Request {
     pub max_range_pages: Option<u32>,
     #[serde(default)]
     pub strict_metadata: bool,
+    #[serde(default)]
+    pub page_content_only: bool,
     pub transparent: Option<bool>,
     pub fit: Option<bool>,
 }
