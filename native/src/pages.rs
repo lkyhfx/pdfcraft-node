@@ -100,6 +100,10 @@ fn batch(
 }
 fn has_attachments(doc: &Document) -> bool {
     !org::attachment_keys(doc).is_empty()
+        || doc
+            .root()
+            .and_then(|root| doc.get(root).as_dict().map(|d| d.contains(b"AF")))
+            .unwrap_or(false)
 }
 fn check_extract_metadata(r: &Request, doc: &Document) -> Result<()> {
     if r.strict_metadata && has_attachments(doc) {

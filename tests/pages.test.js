@@ -170,3 +170,43 @@ test('file page ops refuse silent metadata loss on rich PDFs with zero published
     assert.deepEqual(await fs.readdir(outDir), [])
   } finally { await fs.rm(dir, { recursive: true, force: true }) }
 })
+
+test('PDF 2.0 Associated Files (/AF) and bookmark-only fixtures are guarded independently', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pdfcraft-af-bm-'))
+  try {
+    const plain = path.join(dir, 'plain.pdf')
+    const afBuf = pdf({ version: '2.0', associatedFile: true })
+    const af = path.join(dir, 'af.pdf')
+    const bm = path.join(dir, 'bm.pdf')
+    const out = path.join(dir, 'out.pdf')
+    const untouched = path.join(dir, 'untouched.pdf')
+    const outDir = path.join(dir, 'shards')
+    await fs.mkdir(outDir)
+    await fs.writeFile(plain, pdf())
+    await fs.writeFile(af, afBuf)
+    await fs.writeFile(bm, pdf({ bookmarks: true }))
+
+    // Buffer contract preserved for Associated Files.
+    assert.deepEqual(await widths(await api.selectPdfPages(afBuf, [1])), [200])
+
+    // Associated Files (/AF, no EmbeddedFiles name tree): preserved as first source, refused on extract and later-source import.
+    await api.removePdfPagesFile(af, out, [2])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 2)
+    await api.mergePdfFiles([af, plain], out)
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 6)
+    await assert.rejects(api.extractPdfPagesFile(af, untouched, [1]), code('UNSUPPORTED'))
+    await assert.rejects(api.splitPdfFile(af, outDir, [{ start: 1, end: 2 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.extractPdfRangesFile(af, outDir, [{ start: 1, end: 3 }]), code('UNSUPPORTED'))
+    await assert.rejects(api.mergePdfFiles([plain, af], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, af, untouched, [1]), code('UNSUPPORTED'))
+
+    // Bookmark-only (no attachments): extract/split allowed (bookmarks preserved), later-source merge/replace refused.
+    await api.extractPdfPagesFile(bm, out, [1])
+    assert.equal((await api.getPdfInfoFile(out)).pageCount, 1)
+    await assert.rejects(api.mergePdfFiles([plain, bm], untouched), code('UNSUPPORTED'))
+    await assert.rejects(api.replacePdfPagesFile(plain, bm, untouched, [1]), code('UNSUPPORTED'))
+
+    await assert.rejects(fs.access(untouched))
+    assert.deepEqual(await fs.readdir(outDir), [])
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
