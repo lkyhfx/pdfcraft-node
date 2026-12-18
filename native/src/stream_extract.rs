@@ -1,9 +1,10 @@
 use crate::{
     MAX_FILE_OUTPUTS, PageRange, Request, err, invalid, io,
     stream_pdf::{PageEntry, StoredObj, StreamPdf, check_obj_guards},
+    stream_xref::read_at,
 };
 use napi::Result;
-use pdfcraft_cos::{Dict, ObjRef, Object, serialize};
+use pdfcraft_cos::{Dict, ObjRef, Object, Stream, serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -127,19 +128,129 @@ fn prepare_page_dict(mut dict: Dict, entry: &PageEntry, map: &HashMap<u32, u32>)
     rewrite_refs(&Object::Dict(dict), map)
 }
 
+fn scan_content_names(data: &[u8], out: &mut HashSet<Vec<u8>>) {
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == b'/' {
+            let start = i + 1;
+            let mut end = start;
+            while end < data.len()
+                && !data[end].is_ascii_whitespace()
+                && !matches!(
+                    data[end],
+                    b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
+                )
+            {
+                end += 1;
+            }
+            if end > start {
+                out.insert(data[start..end].to_vec());
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn collect_page_used_names(pdf: &mut StreamPdf, page_num: u32) -> Result<Option<HashSet<Vec<u8>>>> {
+    const MAX_SCAN: u64 = 8 * 1024 * 1024;
+    let dict = pdf.read_dict(page_num)?;
+    let Some(contents) = dict.get(b"Contents").cloned() else {
+        return Ok(Some(HashSet::new()));
+    };
+    let refs: Vec<ObjRef> = match contents {
+        Object::Ref(r) => match pdf.read_stored_gen(r.num, Some(r.generation))? {
+            StoredObj::Value(Object::Array(arr)) => {
+                arr.into_iter().filter_map(|o| o.as_ref()).collect()
+            }
+            StoredObj::Stream(_, _) => vec![r],
+            _ => return Ok(None),
+        },
+        Object::Array(arr) => arr.into_iter().filter_map(|o| o.as_ref()).collect(),
+        _ => return Ok(None),
+    };
+    let mut names = HashSet::new();
+    for r in refs {
+        let StoredObj::Stream(sdict, span) = pdf.read_stored_gen(r.num, Some(r.generation))? else {
+            return Ok(None);
+        };
+        if span.length > MAX_SCAN {
+            return Ok(None);
+        }
+        let raw = read_at(&mut pdf.file, span.offset, span.length as usize)?;
+        let decoded = if sdict.contains(b"Filter") {
+            match Stream::from_raw(sdict, raw).decoded_within(MAX_SCAN as usize) {
+                Ok(d) => d,
+                Err(_) => return Ok(None),
+            }
+        } else {
+            raw
+        };
+        scan_content_names(&decoded, &mut names);
+    }
+    Ok(Some(names))
+}
+
+fn prune_inherited_resources(
+    pdf: &mut StreamPdf,
+    page_num: u32,
+    res_obj: &Object,
+) -> Result<Object> {
+    let resolved = pdf.resolve(res_obj)?;
+    let Object::Dict(res_dict) = resolved else {
+        return Ok(res_obj.clone());
+    };
+    let Some(used) = collect_page_used_names(pdf, page_num)? else {
+        return Ok(res_obj.clone());
+    };
+    let mut pruned = Dict::new();
+    for (k, v) in res_dict.iter() {
+        let is_named_subdict = matches!(
+            k.as_slice(),
+            b"XObject"
+                | b"Font"
+                | b"ExtGState"
+                | b"ColorSpace"
+                | b"Pattern"
+                | b"Shading"
+                | b"Properties"
+        );
+        if is_named_subdict && let Object::Dict(sub) = pdf.resolve(v)? {
+            let mut filtered = Dict::new();
+            for (rk, rv) in sub.iter() {
+                if used.contains(rk) {
+                    filtered.set(rk.clone(), rv.clone());
+                }
+            }
+            if !filtered.is_empty() {
+                pruned.set(k.clone(), Object::Dict(filtered));
+            }
+        } else {
+            pruned.set(k.clone(), v.clone());
+        }
+    }
+    Ok(Object::Dict(pruned))
+}
+
 fn collect_reachable(
     pdf: &mut StreamPdf,
-    selected: &[PageEntry],
+    selected: &mut [PageEntry],
 ) -> Result<(Vec<u32>, HashMap<u32, u32>)> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();
     let mut queue = VecDeque::new();
-    for p in selected {
+    for p in selected.iter_mut() {
         if seen.insert(p.obj_ref.num) {
             queue.push_back(p.obj_ref.num);
         }
-        if let Some(ref res) = p.resources {
-            collect_refs(res, &mut queue, &mut seen);
+        let page_dict = pdf.read_dict(p.obj_ref.num)?;
+        if !page_dict.contains(b"Resources")
+            && let Some(ref res) = p.resources
+        {
+            let pruned = prune_inherited_resources(pdf, p.obj_ref.num, res)?;
+            collect_refs(&pruned, &mut queue, &mut seen);
+            p.resources = Some(pruned);
         }
     }
     while let Some(num) = queue.pop_front() {
@@ -214,8 +325,8 @@ fn write_range_to_file(
     out_path: &str,
     limit: usize,
 ) -> Result<Option<usize>> {
-    let selected: Vec<PageEntry> = pdf.pages[start as usize - 1..end as usize].to_vec();
-    let (order, map) = collect_reachable(pdf, &selected)?;
+    let mut selected: Vec<PageEntry> = pdf.pages[start as usize - 1..end as usize].to_vec();
+    let (order, map) = collect_reachable(pdf, &mut selected)?;
     let page_entries: HashMap<u32, &PageEntry> =
         selected.iter().map(|p| (p.obj_ref.num, p)).collect();
 

@@ -9,7 +9,8 @@ const MAX_META_DECODE: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum XrefLoc {
-    InUse(u64),
+    Free,
+    InUse(u64, u16),
     Compressed(u32, usize),
 }
 
@@ -86,8 +87,13 @@ fn parse_xref_stream_entries(
             let f3 = read_be_uint(&decoded[pos + w[0] + w[1]..pos + row_len]);
             pos += row_len;
             match f1 {
+                0 => {
+                    entries.entry(start + i).or_insert(XrefLoc::Free);
+                }
                 1 => {
-                    entries.entry(start + i).or_insert(XrefLoc::InUse(f2));
+                    entries
+                        .entry(start + i)
+                        .or_insert(XrefLoc::InUse(f2, f3 as u16));
                 }
                 2 => {
                     entries
@@ -192,6 +198,21 @@ pub(crate) fn parse_xref_section(
         }
     };
     let text = std::str::from_utf8(&buf[..trailer_pos]).map_err(invalid)?;
+    parse_ascii_xref_rows(text, entries)?;
+    let mut lex = Lexer::new(&buf, trailer_pos + 7);
+    let trailer = match lex.object().map_err(invalid)? {
+        Object::Dict(d) => d,
+        _ => return Err(invalid("trailer is not a dictionary")),
+    };
+    if let Some(Object::Int(stm_off)) = trailer.get(b"XRefStm")
+        && *stm_off >= 0
+    {
+        let _ = parse_xref_stream(file, file_len, *stm_off as u64, entries)?;
+    }
+    Ok(trailer)
+}
+
+fn parse_ascii_xref_rows(text: &str, entries: &mut HashMap<u32, XrefLoc>) -> Result<()> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let _ = lines.next();
     while let Some(line) = lines.next() {
@@ -211,23 +232,24 @@ pub(crate) fn parse_xref_section(
                 .next()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| invalid("invalid xref entry"))?;
-            let _gen = cols.next();
-            if cols.next() == Some("n") {
-                entries.entry(start_num + i).or_insert(XrefLoc::InUse(off));
+            let generation: u16 = cols
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| invalid("invalid xref generation"))?;
+            match cols.next() {
+                Some("n") => {
+                    entries
+                        .entry(start_num + i)
+                        .or_insert(XrefLoc::InUse(off, generation));
+                }
+                Some("f") => {
+                    entries.entry(start_num + i).or_insert(XrefLoc::Free);
+                }
+                _ => {}
             }
         }
     }
-    let mut lex = Lexer::new(&buf, trailer_pos + 7);
-    let trailer = match lex.object().map_err(invalid)? {
-        Object::Dict(d) => d,
-        _ => return Err(invalid("trailer is not a dictionary")),
-    };
-    if let Some(Object::Int(stm_off)) = trailer.get(b"XRefStm")
-        && *stm_off >= 0
-    {
-        let _ = parse_xref_stream(file, file_len, *stm_off as u64, entries)?;
-    }
-    Ok(trailer)
+    Ok(())
 }
 
 pub(crate) fn parse_objstm(dict: &Dict, raw: Vec<u8>) -> Result<Vec<Object>> {
@@ -286,8 +308,12 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict) -> Result<()> {
     }
     if catalog.contains(b"AF")
         || catalog.contains(b"Names")
+        || catalog.contains(b"Dests")
+        || catalog.contains(b"OutputIntents")
         || catalog.contains(b"OCProperties")
         || catalog.contains(b"Metadata")
+        || catalog.contains(b"Perms")
+        || catalog.contains(b"Collection")
     {
         return Err(err(
             "UNSUPPORTED",

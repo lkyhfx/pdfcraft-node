@@ -14,6 +14,7 @@ use std::fs::File;
 const MAX_REVISIONS: usize = 64;
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_OBJSTM_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CACHED_OBJSTMS: usize = 2;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StreamSpan {
@@ -50,7 +51,7 @@ pub(crate) struct StreamPdf {
     version: String,
     pub root: ObjRef,
     entries: HashMap<u32, XrefLoc>,
-    objstm_cache: HashMap<u32, Vec<Object>>,
+    objstm_cache: Vec<(u32, Vec<Object>)>,
     pub pages: Vec<PageEntry>,
 }
 
@@ -137,7 +138,7 @@ impl StreamPdf {
             version,
             root,
             entries,
-            objstm_cache: HashMap::new(),
+            objstm_cache: Vec::new(),
             pages: Vec::new(),
         };
         pdf.init_catalog_and_pages()?;
@@ -309,14 +310,34 @@ impl StreamPdf {
     }
 
     pub(crate) fn read_stored(&mut self, num: u32) -> Result<StoredObj> {
-        let loc = *self
-            .entries
-            .get(&num)
-            .ok_or_else(|| invalid(format!("missing object {num}")))?;
+        self.read_stored_gen(num, None)
+    }
+
+    pub(crate) fn read_stored_gen(
+        &mut self,
+        num: u32,
+        expected_gen: Option<u16>,
+    ) -> Result<StoredObj> {
+        let loc = match self.entries.get(&num).copied() {
+            Some(l) => l,
+            None => return Ok(StoredObj::Value(Object::Null)),
+        };
         match loc {
-            XrefLoc::InUse(offset) => self.read_in_use(num, offset),
+            XrefLoc::Free => Ok(StoredObj::Value(Object::Null)),
+            XrefLoc::InUse(offset, generation) => {
+                if expected_gen.is_some_and(|g| g != generation) {
+                    return Ok(StoredObj::Value(Object::Null));
+                }
+                self.read_in_use(num, offset)
+            }
             XrefLoc::Compressed(stm_num, idx) => {
-                if !self.objstm_cache.contains_key(&stm_num) {
+                if expected_gen.is_some_and(|g| g != 0) {
+                    return Ok(StoredObj::Value(Object::Null));
+                }
+                if let Some(pos) = self.objstm_cache.iter().position(|(k, _)| *k == stm_num) {
+                    let entry = self.objstm_cache.remove(pos);
+                    self.objstm_cache.push(entry);
+                } else {
                     let (dict, span) = match self.read_stored(stm_num)? {
                         StoredObj::Stream(d, s) => (d, s),
                         _ => return Err(invalid("ObjStm is not a stream")),
@@ -326,10 +347,15 @@ impl StreamPdf {
                     }
                     let raw = read_at(&mut self.file, span.offset, span.length as usize)?;
                     let objs = parse_objstm(&dict, raw)?;
-                    self.objstm_cache.insert(stm_num, objs);
+                    if self.objstm_cache.len() >= MAX_CACHED_OBJSTMS {
+                        self.objstm_cache.remove(0);
+                    }
+                    self.objstm_cache.push((stm_num, objs));
                 }
-                let obj = self.objstm_cache[&stm_num]
-                    .get(idx)
+                let obj = self
+                    .objstm_cache
+                    .last()
+                    .and_then(|(_, v)| v.get(idx))
                     .cloned()
                     .ok_or_else(|| invalid("ObjStm index out of bounds"))?;
                 Ok(StoredObj::Value(obj))
@@ -346,7 +372,7 @@ impl StreamPdf {
 
     pub(crate) fn resolve(&mut self, obj: &Object) -> Result<Object> {
         if let Some(r) = obj.as_ref() {
-            match self.read_stored(r.num)? {
+            match self.read_stored_gen(r.num, Some(r.generation))? {
                 StoredObj::Value(v) => Ok(v),
                 StoredObj::Stream(d, _) => Ok(Object::Dict(d)),
             }
