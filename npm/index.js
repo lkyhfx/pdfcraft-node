@@ -269,5 +269,7 @@ exports.renderSvgToPng = async (input, opts) => {
   }
   if (o.width !== undefined) extra.width = integer(o.width, undefined, 8192, 'width')
   if (o.height !== undefined) extra.height = integer(o.height, undefined, 8192, 'height')
+  if (o.fit !== undefined && typeof o.fit !== 'boolean') throw error('INVALID_ARGUMENT', 'fit must be boolean')
+  if (o.fit !== undefined) extra.fit = o.fit
   return run('svg', [snapshot(input, max)], [null], extra, o)
 }

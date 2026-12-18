@@ -41,6 +41,8 @@ export interface SvgRenderOptions extends OperationOptions {
   maxWidth?: number;
   maxHeight?: number;
   maxPixels?: number;
+  /** When true, proportionally downscales over-limit SVGs to fit maxWidth/maxHeight/maxPixels instead of rejecting. Default false. */
+  fit?: boolean;
 }
 export interface FileOperationOptions extends OperationOptions {
   /** Default 256 MiB; hard cap 512 MiB (aggregate for multi-file outputs). */

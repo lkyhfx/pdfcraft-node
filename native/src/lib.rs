@@ -50,6 +50,7 @@ pub(crate) struct Request {
     #[serde(default)]
     pub strict_metadata: bool,
     pub transparent: Option<bool>,
+    pub fit: Option<bool>,
 }
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

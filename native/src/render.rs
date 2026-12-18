@@ -21,11 +21,19 @@ fn dimensions(r: &Request, w: f64, h: f64) -> Result<(u32, u32)> {
     {
         return Err(err("INVALID_ARGUMENT", "invalid raster limits"));
     }
-    let w = w.ceil();
-    let h = h.ceil();
-    if !w.is_finite()
-        || !h.is_finite()
-        || w < 1.
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
+        return Err(err("RENDER", "raster dimensions exceed configured limits"));
+    }
+    let (w, h) = if r.fit == Some(true) {
+        let scale = 1.0_f64
+            .min(max_width as f64 / w)
+            .min(max_height as f64 / h)
+            .min((max_pixels as f64 / (w * h)).sqrt());
+        ((w * scale).floor().max(1.), (h * scale).floor().max(1.))
+    } else {
+        (w.ceil(), h.ceil())
+    };
+    if w < 1.
         || h < 1.
         || w > max_width as f64
         || h > max_height as f64
@@ -61,7 +69,24 @@ fn png(bytes: &[u8], w: u32, h: u32, max: usize) -> Result<Vec<u8>> {
         .map_err(|e| err("OUTPUT_TOO_LARGE", e))?;
     Ok(out.data)
 }
-fn check_fonts(doc: &pdfcraft_cos::Document) -> Result<()> {
+fn is_embedded_font(doc: &pdfcraft_cos::Document, d: &pdfcraft_cos::Dict) -> bool {
+    d.get(b"FontDescriptor")
+        .and_then(|v| doc.dict(v))
+        .is_some_and(|fd| {
+            [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                .iter()
+                .any(|k| {
+                    fd.get(k).is_some_and(|v| {
+                        matches!(
+                            doc.resolve(v).as_ref(),
+                            pdfcraft_cos::Object::Stream(s)
+                                if s.decoded().is_ok_and(|b| !b.is_empty())
+                        )
+                    })
+                })
+        })
+}
+fn check_font_dict(doc: &pdfcraft_cos::Document, d: &pdfcraft_cos::Dict) -> Result<()> {
     const STANDARD: &[&[u8]] = &[
         b"Helvetica",
         b"Helvetica-Bold",
@@ -78,30 +103,55 @@ fn check_fonts(doc: &pdfcraft_cos::Document) -> Result<()> {
         b"Symbol",
         b"ZapfDingbats",
     ];
+    let subtype = d.name(b"Subtype");
+    if subtype == Some(b"Type0") {
+        let Some(descendants) = d.get(b"DescendantFonts").map(|v| doc.resolve(v)) else {
+            return Err(err(
+                "RENDER",
+                "nonstandard font is not embedded; refusing possible missing glyphs",
+            ));
+        };
+        let pdfcraft_cos::Object::Array(items) = descendants.as_ref() else {
+            return Err(err(
+                "RENDER",
+                "nonstandard font is not embedded; refusing possible missing glyphs",
+            ));
+        };
+        if items.is_empty()
+            || !items
+                .iter()
+                .all(|v| doc.dict(v).is_some_and(|cd| is_embedded_font(doc, &cd)))
+        {
+            return Err(err(
+                "RENDER",
+                "nonstandard font is not embedded; refusing possible missing glyphs",
+            ));
+        }
+        return Ok(());
+    }
+    let is_simple_or_cid = matches!(
+        subtype,
+        Some(b"Type1" | b"MMType1" | b"TrueType" | b"CIDFontType0" | b"CIDFontType2")
+    );
+    if (d.name(b"Type") == Some(b"Font") && subtype != Some(b"Type3")) || is_simple_or_cid {
+        let standard = !matches!(subtype, Some(b"CIDFontType0" | b"CIDFontType2"))
+            && d.name(b"BaseFont").is_some_and(|n| STANDARD.contains(&n));
+        if !standard && !is_embedded_font(doc, d) {
+            return Err(err(
+                "RENDER",
+                "nonstandard font is not embedded; refusing possible missing glyphs",
+            ));
+        }
+    }
+    Ok(())
+}
+fn check_fonts(doc: &pdfcraft_cos::Document) -> Result<()> {
     fn check(doc: &pdfcraft_cos::Document, o: &pdfcraft_cos::Object, depth: usize) -> Result<()> {
         if depth > 128 {
             return Err(invalid("object nesting exceeds limit"));
         }
         if let Some(d) = o.as_dict() {
-            if d.name(b"Type") == Some(b"Font")
-                && !matches!(d.name(b"Subtype"), Some(b"Type0" | b"Type3"))
-            {
-                let standard = d.name(b"BaseFont").is_some_and(|n| STANDARD.contains(&n));
-                let embedded = d
-                    .get(b"FontDescriptor")
-                    .and_then(|v| doc.dict(v))
-                    .is_some_and(|fd| {
-                        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-                            .iter()
-                            .any(|k| fd.contains(k))
-                    });
-                if !standard && !embedded {
-                    return Err(err(
-                        "RENDER",
-                        "nonstandard font is not embedded; refusing possible missing glyphs",
-                    ));
-                }
-            }
+            check_font_dict(doc, d)?;
             for (_, v) in d.iter() {
                 check(doc, v, depth + 1)?;
             }
