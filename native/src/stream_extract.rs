@@ -1,7 +1,7 @@
 use crate::{
     MAX_FILE_OUTPUTS, PageRange, Request, err, invalid, io,
-    stream_pdf::{PageEntry, StoredObj, StreamPdf, check_obj_guards},
-    stream_xref::{read_at, scan_content_names},
+    stream_pdf::{PageEntry, StoredObj, StreamPdf},
+    stream_xref::{check_obj_guards, read_at, scan_content_names},
 };
 use napi::Result;
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream, serialize};
@@ -236,10 +236,14 @@ fn prune_inherited_resources(
 fn collect_reachable(
     pdf: &mut StreamPdf,
     selected: &mut [PageEntry],
+    oc_props: Option<&Object>,
 ) -> Result<(Vec<u32>, HashMap<u32, u32>)> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();
     let mut queue = VecDeque::new();
+    if let Some(oc) = oc_props {
+        collect_refs(oc, &mut queue, &mut seen);
+    }
     for p in selected.iter_mut() {
         if seen.insert(p.obj_ref.num) {
             queue.push_back(p.obj_ref.num);
@@ -326,7 +330,8 @@ fn write_range_to_file(
     limit: usize,
 ) -> Result<Option<usize>> {
     let mut selected: Vec<PageEntry> = pdf.pages[start as usize - 1..end as usize].to_vec();
-    let (order, map) = collect_reachable(pdf, &mut selected)?;
+    let oc_props = pdf.read_dict(pdf.root.num)?.get(b"OCProperties").cloned();
+    let (order, map) = collect_reachable(pdf, &mut selected, oc_props.as_ref())?;
     let page_entries: HashMap<u32, &PageEntry> =
         selected.iter().map(|p| (p.obj_ref.num, p)).collect();
 
@@ -347,7 +352,19 @@ fn write_range_to_file(
         .as_bytes(),
     )?;
     offsets[1] = w.written;
-    w.write_bytes(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")?;
+    if let Some(oc) = oc_props {
+        let mut cat = Dict::new();
+        cat.set(b"Type".to_vec(), Object::name("Catalog"));
+        cat.set(b"Pages".to_vec(), Object::Ref(ObjRef::new(2, 0)));
+        cat.set(b"OCProperties".to_vec(), rewrite_refs(&oc, &map));
+        let mut cat_bytes = Vec::new();
+        serialize(&Object::Dict(cat), &mut cat_bytes);
+        w.write_bytes(b"1 0 obj\n")?;
+        w.write_bytes(&cat_bytes)?;
+        w.write_bytes(b"\nendobj\n")?;
+    } else {
+        w.write_bytes(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")?;
+    }
 
     let kids: Vec<String> = selected
         .iter()

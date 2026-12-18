@@ -1,8 +1,8 @@
 use crate::{
     MAX_PAGES, err, invalid, io,
     stream_xref::{
-        XrefLoc, check_catalog_preserved, find_bytes, parse_objstm, parse_xref_section, read_at,
-        rfind_bytes,
+        XrefLoc, check_catalog_preserved, check_obj_guards, find_bytes, parse_objstm,
+        parse_xref_section, read_at, rfind_bytes,
     },
 };
 use napi::Result;
@@ -414,33 +414,66 @@ impl StreamPdf {
     pub(crate) fn check_editable(&mut self, page_content_only: bool) -> Result<()> {
         let catalog = self.read_dict(self.root.num)?;
         check_obj_guards(&Object::Dict(catalog.clone()))?;
+        if let Some(oc) = catalog.get(b"OCProperties") {
+            validate_oc_properties(self, oc)?;
+        }
         check_catalog_preserved(&catalog, page_content_only)
     }
 }
 
-pub(crate) fn check_obj_guards(root: &Object) -> Result<()> {
-    let mut pending = vec![(root, 0usize)];
-    while let Some((o, depth)) = pending.pop() {
-        if depth > 128 {
-            return Err(invalid("object nesting exceeds limit"));
+fn validate_ocg_ref_list(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
+    let Object::Array(items) = pdf.resolve(obj)? else {
+        return Err(err("UNSUPPORTED", "unsupported OCProperties list"));
+    };
+    for item in items {
+        let Some(r) = item.as_ref() else {
+            return Err(err("UNSUPPORTED", "OCG entry must be an indirect ref"));
+        };
+        let d = pdf.read_dict(r.num)?;
+        let ok = d
+            .iter()
+            .all(|(k, _)| matches!(k.as_slice(), b"Type" | b"Name"));
+        if d.name(b"Type") != Some(b"OCG") || !ok {
+            return Err(err("UNSUPPORTED", "unsupported OCG dictionary"));
         }
-        if let Some(d) = o.as_dict() {
-            if d.name(b"Type") == Some(b"Sig")
-                || d.contains(b"ByteRange")
-                || d.name(b"FT") == Some(b"Sig")
-            {
-                return Err(err(
-                    "UNSUPPORTED",
-                    "signed PDFs and signature fields cannot be rewritten",
-                ));
-            }
-            if d.contains(b"XFA") {
-                return Err(err("UNSUPPORTED", "XFA cannot be safely rewritten"));
-            }
-            pending.extend(d.iter().map(|(_, v)| (v, depth + 1)));
-        } else if let Object::Array(items) = o {
-            pending.extend(items.iter().map(|v| (v, depth + 1)));
+    }
+    Ok(())
+}
+
+fn validate_oc_default(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
+    let Object::Dict(d) = pdf.resolve(obj)? else {
+        return Err(err("UNSUPPORTED", "OCProperties /D must be a dictionary"));
+    };
+    for (k, v) in d.iter() {
+        match k.as_slice() {
+            b"Name" | b"Creator" | b"Order" => {}
+            b"BaseState"
+                if matches!(
+                    pdf.resolve(v)?.as_name(),
+                    Some(b"ON" | b"OFF" | b"Unchanged")
+                ) => {}
+            b"ON" | b"OFF" => validate_ocg_ref_list(pdf, v)?,
+            b"ListMode" if pdf.resolve(v)?.as_name() == Some(b"AllPages") => {}
+            _ => return Err(err("UNSUPPORTED", "unsupported OCProperties /D entry")),
         }
+    }
+    Ok(())
+}
+
+fn validate_oc_properties(pdf: &mut StreamPdf, obj: &Object) -> Result<()> {
+    let Object::Dict(oc) = pdf.resolve(obj)? else {
+        return Err(err("UNSUPPORTED", "OCProperties must be a dictionary"));
+    };
+    for (k, v) in oc.iter() {
+        match k.as_slice() {
+            b"OCGs" => validate_ocg_ref_list(pdf, v)?,
+            b"D" => validate_oc_default(pdf, v)?,
+            b"Configs" if matches!(pdf.resolve(v)?, Object::Array(a) if a.is_empty()) => {}
+            _ => return Err(err("UNSUPPORTED", "unsupported OCProperties entry")),
+        }
+    }
+    if !oc.contains(b"OCGs") || !oc.contains(b"D") {
+        return Err(err("UNSUPPORTED", "OCProperties requires /OCGs and /D"));
     }
     Ok(())
 }

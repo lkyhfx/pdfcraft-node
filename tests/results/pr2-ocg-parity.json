@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-12-18T12:12:59.519Z",
+  "node": "v24.22.3",
+  "arch": "x64",
+  "largeInputBytes": 540017339,
+  "nativeInfoPageCount": 1,
+  "optInExtractMs": 62,
+  "nativeOutputBytes": 676,
+  "nativeOutputPageCount": 1,
+  "mupdfSourceRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "darkPixels": 100,
+    "hasCatalogOCProperties": true
+  },
+  "mupdfLegacyExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "darkPixels": 2600,
+    "hasCatalogOCProperties": false
+  },
+  "mupdfNativeExtractRender": {
+    "pages": 1,
+    "width": 100,
+    "height": 100,
+    "darkPixels": 100,
+    "hasCatalogOCProperties": true
+  },
+  "ocgLayerFidelityExactMatch": true,
+  "foreignPreserved": true,
+  "sourceIntact": true
+}

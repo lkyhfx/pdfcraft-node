@@ -207,3 +207,25 @@ publication. Both upstream-sync success and dirty-worktree refusal were exercise
   this PR. Existing AI Platform consumers retain pinned MuPDF WASM and registry
   `@lkyhfx/pdfcraft-node@0.1.0` until Dot verifies the CI artifacts, publishes the
   candidate, and migrates AI Platform separately.
+
+## OCG layer fidelity in streaming range extraction (Refs #2)
+
+- **Preservation & fail-closed validation**: `native/src/stream_pdf.rs`,
+  `native/src/stream_xref.rs`, and `native/src/stream_extract.rs` now validate,
+  preserve, and remap Catalog `/OCProperties` and referenced `/OCG` objects for
+  supported named/default ON/OFF configurations (`/OCGs`, `/D` with `/BaseState`
+  `/ON`/`/OFF`/`/Unchanged`, `/ON`, `/OFF`, `/Order`, `/Name`, `/Creator`,
+  `/ListMode /AllPages`, and empty `/Configs`). Unsupported OCG features (`/AS`,
+  `/Usage`, `/Intent`, `/RBGroups`, `/Locked`, non-empty `/Configs`, missing `/D`)
+  remain fail-closed with `ERR_PDFCRAFT_UNSUPPORTED` and zero outputs.
+- **Real >512 MiB OCG parity receipt (`tests/results/pr2-ocg-parity.json`)**:
+  - 540,017,339-byte synthetic OCG PDF (10x10 visible square + 50x50 `/OC /LayerA`
+    default-OFF square):
+    - Original source render (MuPDF WASM): **100** dark pixels (`hasCatalogOCProperties: true`).
+    - Legacy MuPDF extraction: **2,600** dark pixels (`hasCatalogOCProperties: false`, default-OFF layer exposed).
+    - PDFCraft streaming extraction (`pageContentOnly: true`): **676 B** output in **62 ms**,
+      MuPDF WASM render **100** dark pixels (`hasCatalogOCProperties: true`, exact ON/OFF match),
+      `foreign.txt` and 540 MB source intact.
+- **Verification**: `npm run check` passed on local x64 (12/12 Rust tests, 27/27 Node
+  integration tests, `rust:fmt`, `rust:lines`, `rust:clippy`). Native dual-arch CI
+  verification on the new PR head is **pending** until the GitHub Actions jobs pass.

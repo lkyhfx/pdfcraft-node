@@ -310,7 +310,6 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict, page_content_only: bool) -
         || catalog.contains(b"Names")
         || catalog.contains(b"Dests")
         || catalog.contains(b"OutputIntents")
-        || catalog.contains(b"OCProperties")
         || (!page_content_only && catalog.contains(b"Metadata"))
         || catalog.contains(b"Perms")
         || catalog.contains(b"Collection")
@@ -321,6 +320,33 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict, page_content_only: bool) -
             "UNSUPPORTED",
             "streaming page extraction cannot preserve document-level catalog metadata",
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_obj_guards(root: &Object) -> Result<()> {
+    let mut pending = vec![(root, 0usize)];
+    while let Some((o, depth)) = pending.pop() {
+        if depth > 128 {
+            return Err(invalid("object nesting exceeds limit"));
+        }
+        if let Some(d) = o.as_dict() {
+            if d.name(b"Type") == Some(b"Sig")
+                || d.contains(b"ByteRange")
+                || d.name(b"FT") == Some(b"Sig")
+            {
+                return Err(err(
+                    "UNSUPPORTED",
+                    "signed PDFs and signature fields cannot be rewritten",
+                ));
+            }
+            if d.contains(b"XFA") {
+                return Err(err("UNSUPPORTED", "XFA cannot be safely rewritten"));
+            }
+            pending.extend(d.iter().map(|(_, v)| (v, depth + 1)));
+        } else if let Object::Array(items) = o {
+            pending.extend(items.iter().map(|v| (v, depth + 1)));
+        }
     }
     Ok(())
 }
