@@ -373,7 +373,8 @@ impl StreamPdf {
         if let Some(oc) = catalog.get(b"OCProperties") {
             validate_oc_properties(self, oc)?;
         }
-        check_catalog_preserved(&catalog, page_content_only)
+        check_catalog_preserved(&catalog, page_content_only)?;
+        crate::stream_form::validate(self, &catalog)
     }
 }
 

@@ -294,7 +294,7 @@ pub(crate) fn check_catalog_preserved(catalog: &Dict, page_content_only: bool) -
             "page edits cannot preserve structure trees or article threads",
         ));
     }
-    if catalog.contains(b"AcroForm") {
+    if !page_content_only && catalog.contains(b"AcroForm") {
         return Err(err(
             "UNSUPPORTED",
             "streaming page extraction cannot preserve AcroForm fields",

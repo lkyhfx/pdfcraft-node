@@ -1,5 +1,6 @@
 use crate::{
-    MAX_FILE_OUTPUTS, PageRange, Request, err, invalid, io,
+    MAX_FILE_OUTPUTS, Request, err, invalid, io,
+    stream_form::Selection,
     stream_pdf::{PageEntry, StoredObj, StreamPdf},
     stream_xref::{check_obj_guards, read_at, scan_content_names},
 };
@@ -101,7 +102,6 @@ fn rewrite_refs(obj: &Object, map: &HashMap<u32, u32>) -> Object {
 }
 
 fn prepare_page_dict(mut dict: Dict, entry: &PageEntry, map: &HashMap<u32, u32>) -> Object {
-    dict.set(b"Parent".to_vec(), Object::Ref(ObjRef::new(2, 0)));
     if !dict.contains(b"MediaBox") {
         let mb = entry.media_box;
         dict.set(
@@ -125,7 +125,11 @@ fn prepare_page_dict(mut dict: Dict, entry: &PageEntry, map: &HashMap<u32, u32>)
     {
         dict.set(b"Resources".to_vec(), res.clone());
     }
-    rewrite_refs(&Object::Dict(dict), map)
+    let mut page = rewrite_refs(&Object::Dict(dict), map);
+    page.as_dict_mut()
+        .unwrap()
+        .set(b"Parent".to_vec(), Object::Ref(ObjRef::new(2, 0)));
+    page
 }
 
 fn collect_page_used_names(pdf: &mut StreamPdf, page_num: u32) -> Result<Option<HashSet<Vec<u8>>>> {
@@ -236,14 +240,16 @@ fn prune_inherited_resources(
 fn collect_reachable(
     pdf: &mut StreamPdf,
     selected: &mut [PageEntry],
-    oc_props: Option<&Object>,
+    selection: &Selection,
 ) -> Result<(Vec<u32>, HashMap<u32, u32>)> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();
     let mut queue = VecDeque::new();
-    if let Some(oc) = oc_props {
-        collect_refs(oc, &mut queue, &mut seen);
-    }
+    collect_refs(
+        &Object::Dict(selection.catalog.clone()),
+        &mut queue,
+        &mut seen,
+    );
     for p in selected.iter_mut() {
         if seen.insert(p.obj_ref.num) {
             queue.push_back(p.obj_ref.num);
@@ -259,7 +265,7 @@ fn collect_reachable(
     }
     while let Some(num) = queue.pop_front() {
         order.push(num);
-        match pdf.read_stored(num)? {
+        match selection.read(pdf, num)? {
             StoredObj::Value(v) => {
                 check_obj_guards(&v)?;
                 collect_refs(&v, &mut queue, &mut seen);
@@ -285,6 +291,7 @@ fn write_objects(
     page_entries: &HashMap<u32, &PageEntry>,
     map: &HashMap<u32, u32>,
     offsets: &mut [usize],
+    selection: &Selection,
 ) -> Result<()> {
     let mut scratch = Vec::new();
     for (idx, &old_num) in order.iter().enumerate() {
@@ -294,7 +301,7 @@ fn write_objects(
         let new_num = 3 + idx;
         offsets[new_num] = w.written;
         w.write_bytes(format!("{new_num} 0 obj\n").as_bytes())?;
-        match pdf.read_stored(old_num)? {
+        match selection.read(pdf, old_num)? {
             StoredObj::Value(val) => {
                 let rewritten =
                     if let (Some(pe), Object::Dict(d)) = (page_entries.get(&old_num), &val) {
@@ -330,8 +337,8 @@ fn write_range_to_file(
     limit: usize,
 ) -> Result<Option<usize>> {
     let mut selected: Vec<PageEntry> = pdf.pages[start as usize - 1..end as usize].to_vec();
-    let oc_props = pdf.read_dict(pdf.root.num)?.get(b"OCProperties").cloned();
-    let (order, map) = collect_reachable(pdf, &mut selected, oc_props.as_ref())?;
+    let selection = Selection::new(pdf, &selected)?;
+    let (order, map) = collect_reachable(pdf, &mut selected, &selection)?;
     let page_entries: HashMap<u32, &PageEntry> =
         selected.iter().map(|p| (p.obj_ref.num, p)).collect();
 
@@ -352,19 +359,17 @@ fn write_range_to_file(
         .as_bytes(),
     )?;
     offsets[1] = w.written;
-    if let Some(oc) = oc_props {
-        let mut cat = Dict::new();
-        cat.set(b"Type".to_vec(), Object::name("Catalog"));
-        cat.set(b"Pages".to_vec(), Object::Ref(ObjRef::new(2, 0)));
-        cat.set(b"OCProperties".to_vec(), rewrite_refs(&oc, &map));
-        let mut cat_bytes = Vec::new();
-        serialize(&Object::Dict(cat), &mut cat_bytes);
-        w.write_bytes(b"1 0 obj\n")?;
-        w.write_bytes(&cat_bytes)?;
-        w.write_bytes(b"\nendobj\n")?;
-    } else {
-        w.write_bytes(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")?;
+    let mut cat = Dict::new();
+    cat.set(b"Type".to_vec(), Object::name("Catalog"));
+    cat.set(b"Pages".to_vec(), Object::Ref(ObjRef::new(2, 0)));
+    for (key, value) in selection.catalog.iter() {
+        cat.set(key.clone(), rewrite_refs(value, &map));
     }
+    let mut cat_bytes = Vec::new();
+    serialize(&Object::Dict(cat), &mut cat_bytes);
+    w.write_bytes(b"1 0 obj\n")?;
+    w.write_bytes(&cat_bytes)?;
+    w.write_bytes(b"\nendobj\n")?;
 
     let kids: Vec<String> = selected
         .iter()
@@ -380,7 +385,15 @@ fn write_range_to_file(
         .as_bytes(),
     )?;
 
-    write_objects(pdf, &mut w, &order, &page_entries, &map, &mut offsets)?;
+    write_objects(
+        pdf,
+        &mut w,
+        &order,
+        &page_entries,
+        &map,
+        &mut offsets,
+        &selection,
+    )?;
 
     let xref_off = w.written;
     w.write_bytes(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes())?;
@@ -472,7 +485,9 @@ pub(crate) fn run_batches(r: &Request, pdf: &mut StreamPdf) -> Result<String> {
     let mut manifest = Vec::new();
     let mut total = 0usize;
     for rr in &r.ranges {
-        validate_range(rr, n)?;
+        if rr.start == 0 || rr.end < rr.start || rr.end as usize > n {
+            return Err(err("PAGE_RANGE", "invalid inclusive page range"));
+        }
         let mut start = rr.start;
         while start <= rr.end {
             let end = (start + cap - 1).min(rr.end);
@@ -481,11 +496,4 @@ pub(crate) fn run_batches(r: &Request, pdf: &mut StreamPdf) -> Result<String> {
         }
     }
     Ok(Value::Array(manifest).to_string())
-}
-
-fn validate_range(rr: &PageRange, n: usize) -> Result<()> {
-    if rr.start == 0 || rr.end < rr.start || rr.end as usize > n {
-        return Err(err("PAGE_RANGE", "invalid inclusive page range"));
-    }
-    Ok(())
 }

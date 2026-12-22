@@ -68,7 +68,7 @@ export interface BatchExtractOptions extends FileOperationOptions {
   maxRangePages?: number;
   /** Default 128, maximum 1000. */
   maxOutputs?: number;
-  /** When true, streaming range extraction may omit non-visual document-level /Metadata and /Outlines. Default false. */
+  /** OCR only. Streaming may omit metadata and outlines and retain selected widgets with existing normal appearances. Default false rejects streaming AcroForm. */
   pageContentOnly?: boolean;
 }
 export interface ExtractedPdfFile { path: string; start: number; end: number; pageCount: number; bytes: number }

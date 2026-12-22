@@ -3,6 +3,7 @@ mod document;
 mod pages;
 mod render;
 mod stream_extract;
+mod stream_form;
 mod stream_pdf;
 mod stream_xref;
 use napi::{Env, Error, Result, Task, bindgen_prelude::AsyncTask};

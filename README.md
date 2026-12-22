@@ -40,7 +40,17 @@ timeout 120 seconds (maximum 300 seconds). Limits can be lowered by options. Fil
 threads, use same-directory staging and atomic replacement after successful worker
 exit. Failed/cancelled operations preserve existing outputs. Buffer APIs snapshot their
 input immediately and spool it to temporary files; file APIs avoid this extra copy.
-Parsing is memory-based, not streaming. Temporary files use private directories.
+Temporary files use private directories. File inspection and range extraction support
+up to 1 GiB and stream inputs above 512 MiB.
+
+For OCR, `extractPdfRangesFile` with `pageContentOnly: true` may omit bookmarks
+and XMP. Streaming extraction keeps selected text, button and choice widgets
+with existing normal Form XObject appearances, their field ancestors, values
+and resources. State dictionaries require an explicit matching `/AS`. It does
+not generate appearances. Missing appearances, dynamic forms, XFA, signatures
+and unsupported field relationships fail with `ERR_PDFCRAFT_UNSUPPORTED`.
+Default streaming extraction continues to reject AcroForm documents.
+The source integration tests use Poppler's `pdftoppm` to compare page pixels.
 
 Errors expose stable `ERR_PDFCRAFT_` codes: INVALID_ARGUMENT, INVALID_PDF,
 PASSWORD_REQUIRED, UNSUPPORTED, PAGE_RANGE, INPUT_TOO_LARGE, OUTPUT_TOO_LARGE,
