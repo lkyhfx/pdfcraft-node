@@ -1,6 +1,6 @@
 {
   "name": "@lkyhfx/pdfcraft-node",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "PDF compression, page operations and rendering through PDFCraft Rust N-API",
   "main": "index.js",
   "types": "index.d.ts",
@@ -9,7 +9,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/lkyhfx/pdfcraft-node.git" },
   "files": ["*.js", "*.d.ts", "README.md", "LICENSE-*", "NOTICE", "THIRD-PARTY-LICENSES.md"],
   "optionalDependencies": {
-    "@lkyhfx/pdfcraft-node-linux-x64-gnu": "0.2.0",
-    "@lkyhfx/pdfcraft-node-linux-arm64-gnu": "0.2.0"
+    "@lkyhfx/pdfcraft-node-linux-x64-gnu": "0.2.1",
+    "@lkyhfx/pdfcraft-node-linux-arm64-gnu": "0.2.1"
   }
 }

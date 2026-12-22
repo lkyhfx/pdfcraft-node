@@ -2,7 +2,7 @@ name: PDFCraft native candidate
 on:
   pull_request:
     branches: [main]
-    paths: [.github/workflows/release-candidate.yml]
+    paths: [.github/workflows/release-candidate.yml, scripts/test-package.sh, npm/package.json]
   workflow_dispatch:
 permissions:
   contents: read
